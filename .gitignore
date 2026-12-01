@@ -1,5 +1,9 @@
 node_modules/
 dist/
+dist-server/
+data/
+test-results/
+playwright-report/
 src-tauri/target/
 src-tauri/gen/
 .DS_Store

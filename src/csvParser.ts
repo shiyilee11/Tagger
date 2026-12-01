@@ -1,45 +1,32 @@
+import Papa from "papaparse";
 import type { ParsedData } from "./types";
 
-export function parseDelimited(text: string, delimiter: string): ParsedData {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let value = "";
-  let quoted = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    const next = text[index + 1];
-    if (char === '"') {
-      if (quoted && next === '"') {
-        value += '"';
-        index += 1;
-      } else quoted = !quoted;
-    } else if (!quoted && char === delimiter) {
-      row.push(value);
-      value = "";
-    } else if (!quoted && (char === "\n" || char === "\r")) {
-      if (char === "\r" && next === "\n") index += 1;
-      row.push(value);
-      value = "";
-      if (row.some((cell) => cell.length > 0) || rows.length > 0)
-        rows.push(row);
-      row = [];
-    } else value += char;
-  }
-  if (value.length > 0 || row.length > 0) {
-    row.push(value);
-    rows.push(row);
-  }
-  return normalizeRows(rows);
-}
-
-function normalizeRows(rows: string[][]): ParsedData {
-  const normalized = rows.length ? rows : [[""]];
-  const headers = normalized[0].map(
+function normalizeRows(rows: string[][], terminalNewline: boolean): ParsedData {
+  // Papa Parse preserves a final empty record after a line terminator.
+  if (
+    terminalNewline &&
+    rows.length > 1 &&
+    rows[rows.length - 1].length === 1 &&
+    rows[rows.length - 1][0] === ""
+  )
+    rows.pop();
+  if (!rows.length) throw new Error("文件没有表头");
+  const headers = rows[0].map(
     (header, index) => header.trim() || `Column ${index + 1}`,
   );
-  const dataRows = normalized
-    .slice(1)
-    .map((cells) => headers.map((_, index) => cells[index] ?? ""));
+  const duplicates = headers.filter(
+    (header, index) => headers.indexOf(header) !== index,
+  );
+  if (duplicates.length)
+    throw new Error(
+      `表头重名：${[...new Set(duplicates)].join("、")}。请先为每列设置不同名称。`,
+    );
+  const dataRows = rows.slice(1);
+  const invalid = dataRows.findIndex((row) => row.length !== headers.length);
+  if (invalid !== -1)
+    throw new Error(
+      `第 ${invalid + 2} 行有 ${dataRows[invalid].length} 个字段，表头有 ${headers.length} 列。请检查分隔符和引号。`,
+    );
   return {
     headers,
     rows: dataRows,
@@ -48,66 +35,67 @@ function normalizeRows(rows: string[][]): ParsedData {
   };
 }
 
+function checkErrors(errors: Papa.ParseError[]) {
+  if (errors.length) throw new Error(`CSV 格式错误：${errors[0].message}`);
+}
+
+export function parseDelimited(text: string, delimiter: string): ParsedData {
+  const result = Papa.parse<string[]>(text.replace(/^\uFEFF/, ""), {
+    delimiter,
+    skipEmptyLines: false,
+  });
+  checkErrors(result.errors);
+  return normalizeRows(result.data, /[\r\n]$/.test(text));
+}
+
 export async function parseDelimitedFile(
   file: File,
   delimiter: string,
   onProgress?: (progress: number) => void,
 ): Promise<ParsedData> {
-  if (!file.stream) return parseDelimited(await file.text(), delimiter);
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let value = "";
-  let quoted = false;
-  let skipLineFeed = false;
-  const reader = file.stream().getReader();
-  const decoder = new TextDecoder();
-  let bytesRead = 0;
-  let lastYield = 0;
-
-  const consume = (chunk: string) => {
-    for (let index = 0; index < chunk.length; index += 1) {
-      const char = chunk[index];
-      const next = chunk[index + 1];
-      if (skipLineFeed) {
-        skipLineFeed = false;
-        if (char === "\n") continue;
-      }
-      if (char === '"') {
-        if (quoted && next === '"') {
-          value += '"';
-          index += 1;
-        } else quoted = !quoted;
-      } else if (!quoted && char === delimiter) {
-        row.push(value);
-        value = "";
-      } else if (!quoted && (char === "\n" || char === "\r")) {
-        row.push(value);
-        value = "";
-        if (char === "\r") skipLineFeed = true;
-        if (row.some((cell) => cell.length > 0) || rows.length > 0)
-          rows.push(row);
-        row = [];
-      } else value += char;
-    }
-  };
-
   onProgress?.(0);
-  while (true) {
-    const { done, value: chunk } = await reader.read();
-    if (done) break;
-    bytesRead += chunk.byteLength;
-    consume(decoder.decode(chunk, { stream: true }));
-    if (bytesRead - lastYield >= 512 * 1024) {
-      lastYield = bytesRead;
-      onProgress?.(file.size ? Math.round((bytesRead / file.size) * 100) : 0);
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    }
+  if (
+    typeof FileReader === "undefined" &&
+    typeof (globalThis as any).FileReaderSync === "undefined"
+  ) {
+    const result = parseDelimited(await file.text(), delimiter);
+    onProgress?.(100);
+    return result;
   }
-  consume(decoder.decode());
-  if (value.length > 0 || row.length > 0) {
-    row.push(value);
-    rows.push(row);
-  }
-  onProgress?.(100);
-  return normalizeRows(rows);
+  const terminalNewline = /[\r\n]$/.test(await file.slice(-2).text());
+  return new Promise((resolve, reject) => {
+    const rows: string[][] = [];
+    let failed = false;
+    Papa.parse<string[]>(file, {
+      delimiter,
+      chunkSize: 512 * 1024,
+      chunk(result, parser) {
+        try {
+          checkErrors(result.errors);
+          for (const row of result.data) rows.push(row);
+          onProgress?.(
+            Math.min(
+              99,
+              Math.round((result.meta.cursor / Math.max(file.size, 1)) * 100),
+            ),
+          );
+        } catch (error) {
+          failed = true;
+          parser.abort();
+          reject(error);
+        }
+      },
+      complete() {
+        if (failed) return;
+        try {
+          const data = normalizeRows(rows, terminalNewline);
+          onProgress?.(100);
+          resolve(data);
+        } catch (error) {
+          reject(error);
+        }
+      },
+      error: reject,
+    });
+  });
 }

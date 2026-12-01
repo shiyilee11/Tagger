@@ -1,0 +1,162 @@
+{
+  "checked_at": "2026-11-30",
+  "source": "GitHub repository API and default-branch README",
+  "repositories": [
+    {
+      "full_name": "101arrowz/fflate",
+      "html_url": "https://github.com/101arrowz/fflate",
+      "archived": false,
+      "pushed_at": "2026-05-16T03:02:11Z",
+      "license": {
+        "key": "mit",
+        "name": "MIT License",
+        "spdx_id": "MIT",
+        "url": "https://api.github.com/licenses/mit",
+        "node_id": "MDc6TGljZW5zZTEz"
+      }
+    },
+    {
+      "full_name": "HumanSignal/label-studio",
+      "html_url": "https://github.com/HumanSignal/label-studio",
+      "archived": false,
+      "pushed_at": "2026-11-30T00:08:11Z",
+      "license": {
+        "key": "apache-2.0",
+        "name": "Apache License 2.0",
+        "spdx_id": "Apache-2.0",
+        "url": "https://api.github.com/licenses/apache-2.0",
+        "node_id": "MDc6TGljZW5zZTI="
+      }
+    },
+    {
+      "full_name": "TanStack/table",
+      "html_url": "https://github.com/TanStack/table",
+      "archived": false,
+      "pushed_at": "2026-11-24T00:23:36Z",
+      "license": {
+        "key": "mit",
+        "name": "MIT License",
+        "spdx_id": "MIT",
+        "url": "https://api.github.com/licenses/mit",
+        "node_id": "MDc6TGljZW5zZTEz"
+      }
+    },
+    {
+      "full_name": "WiseLibs/better-sqlite3",
+      "html_url": "https://github.com/WiseLibs/better-sqlite3",
+      "archived": false,
+      "pushed_at": "2026-11-14T09:02:55Z",
+      "license": {
+        "key": "mit",
+        "name": "MIT License",
+        "spdx_id": "MIT",
+        "url": "https://api.github.com/licenses/mit",
+        "node_id": "MDc6TGljZW5zZTEz"
+      }
+    },
+    {
+      "full_name": "argilla-io/argilla",
+      "html_url": "https://github.com/argilla-io/argilla",
+      "archived": false,
+      "pushed_at": "2026-11-23T23:17:42Z",
+      "license": {
+        "key": "apache-2.0",
+        "name": "Apache License 2.0",
+        "spdx_id": "Apache-2.0",
+        "url": "https://api.github.com/licenses/apache-2.0",
+        "node_id": "MDc6TGljZW5zZTI="
+      }
+    },
+    {
+      "full_name": "better-auth/better-auth",
+      "html_url": "https://github.com/better-auth/better-auth",
+      "archived": false,
+      "pushed_at": "2026-11-29T04:14:12Z",
+      "license": {
+        "key": "mit",
+        "name": "MIT License",
+        "spdx_id": "MIT",
+        "url": "https://api.github.com/licenses/mit",
+        "node_id": "MDc6TGljZW5zZTEz"
+      }
+    },
+    {
+      "full_name": "colinhacks/zod",
+      "html_url": "https://github.com/colinhacks/zod",
+      "archived": false,
+      "pushed_at": "2026-11-22T20:47:43Z",
+      "license": {
+        "key": "mit",
+        "name": "MIT License",
+        "spdx_id": "MIT",
+        "url": "https://api.github.com/licenses/mit",
+        "node_id": "MDc6TGljZW5zZTEz"
+      }
+    },
+    {
+      "full_name": "dexie/Dexie.js",
+      "html_url": "https://github.com/dexie/Dexie.js",
+      "archived": false,
+      "pushed_at": "2026-11-28T06:33:34Z",
+      "license": {
+        "key": "apache-2.0",
+        "name": "Apache License 2.0",
+        "spdx_id": "Apache-2.0",
+        "url": "https://api.github.com/licenses/apache-2.0",
+        "node_id": "MDc6TGljZW5zZTI="
+      }
+    },
+    {
+      "full_name": "fastify/fastify",
+      "html_url": "https://github.com/fastify/fastify",
+      "archived": false,
+      "pushed_at": "2026-11-29T15:10:12Z",
+      "license": {
+        "key": "mit",
+        "name": "MIT License",
+        "spdx_id": "MIT",
+        "url": "https://api.github.com/licenses/mit",
+        "node_id": "MDc6TGljZW5zZTEz"
+      }
+    },
+    {
+      "full_name": "mholt/PapaParse",
+      "html_url": "https://github.com/mholt/PapaParse",
+      "archived": false,
+      "pushed_at": "2026-11-12T17:26:32Z",
+      "license": {
+        "key": "mit",
+        "name": "MIT License",
+        "spdx_id": "MIT",
+        "url": "https://api.github.com/licenses/mit",
+        "node_id": "MDc6TGljZW5zZTEz"
+      }
+    },
+    {
+      "full_name": "pocketbase/pocketbase",
+      "html_url": "https://github.com/pocketbase/pocketbase",
+      "archived": true,
+      "pushed_at": "2026-10-26T18:07:11Z",
+      "license": {
+        "key": "mit",
+        "name": "MIT License",
+        "spdx_id": "MIT",
+        "url": "https://api.github.com/licenses/mit",
+        "node_id": "MDc6TGljZW5zZTEz"
+      }
+    },
+    {
+      "full_name": "yjs/yjs",
+      "html_url": "https://github.com/yjs/yjs",
+      "archived": false,
+      "pushed_at": "2026-11-23T14:20:00Z",
+      "license": {
+        "key": "other",
+        "name": "Other",
+        "spdx_id": "NOASSERTION",
+        "url": null,
+        "node_id": "MDc6TGljZW5zZTA="
+      }
+    }
+  ]
+}

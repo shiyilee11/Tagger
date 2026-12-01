@@ -1,3 +1,38 @@
+import {
+  ColumnValueFilterMode,
+  WorkspaceFilters,
+  ArchiveSlot,
+  WorkspaceSnapshot,
+  WorkspaceState,
+  TAG_COLORS,
+  MIN_TABLE_ROW_HEIGHT,
+  MAX_TABLE_ROW_HEIGHT,
+  MIN_TABLE_FONT_SIZE,
+  MAX_TABLE_FONT_SIZE,
+  TAG_TEMPLATE,
+  makeEmptyAnnotations,
+  makeEmptyFilters,
+  makeEmptyLayout,
+  normalizeLayout,
+  cloneLayout,
+  normalizeFilters,
+  cloneFilters,
+  serializeDelimited,
+  serializeTagsExport,
+  createArchiveBundle,
+  cloneAnnotations,
+  cloneData,
+  cloneTags,
+  normalizeAnnotations,
+  parseTagExportContent,
+  isTableFileName,
+  isTagFileName,
+  tableBaseName,
+  tagBaseName,
+  readStoredZipBytes,
+  findTagEntry,
+  mergeAnnotations,
+} from "./editorModel";
 import React, {
   useCallback,
   useEffect,
@@ -24,6 +59,8 @@ import type {
   WorkspaceLayout,
 } from "./types";
 import { parseDelimited, parseDelimitedFile as parseDelimitedFileOnMain } from "./csvParser";
+import { visibleSelection, moveVisible } from "./selection";
+import { sameEditorContent, type ProjectEditorBridge } from "./domain/editor";
 import "./App.css";
 
 type Scope = "cell" | "range" | "row" | "column" | "dataset";
@@ -37,34 +74,6 @@ type CellRange = {
   endRow: number;
   endCol: number;
 };
-type ColumnValueFilterMode = "include" | "exclude";
-type WorkspaceFilters = {
-  hiddenColumns: number[];
-  columnFilters: Record<string, string>;
-  columnValueSelections: Record<string, string[]>;
-  columnValueFilterModes: Record<string, ColumnValueFilterMode>;
-  columnTagFilters: Record<string, string>;
-};
-type ArchiveSlot = {
-  fileName: string;
-  filePath: string | null;
-  delimiter: string;
-  sizeBytes?: number;
-  data: ParsedData;
-  tags: Record<string, Tag>;
-  annotations: Annotations;
-  layout: WorkspaceLayout;
-  filters: WorkspaceFilters;
-  updatedAt: number;
-};
-type WorkspaceSnapshot = {
-  data: ParsedData;
-  tags: Record<string, Tag>;
-  annotations: Annotations;
-  layout: WorkspaceLayout;
-  filters: WorkspaceFilters;
-};
-type WorkspaceState = Pick<WorkspaceSnapshot, "tags" | "annotations" | "layout" | "filters">;
 type ArchiveImportPair = {
   fileName: string;
   file?: File;
@@ -74,28 +83,10 @@ type ArchiveImportPair = {
   tagContent?: string;
   sizeBytes: number;
 };
-type ParsedTagImport = {
-  tags: Record<string, Tag>;
-  annotations: Annotations;
-  layout: WorkspaceLayout;
-  hasAnnotations: boolean;
-  hasLayout: boolean;
-};
 type ArchiveImportMode = "new" | "restore";
 type EditorMode = "tagger" | "edit";
 type TagPanelDock = "left" | "right" | "top" | "bottom" | "floating";
 type TagPanelResizeAxis = "x" | "y";
-
-const TAG_COLORS = [
-  "#2457ff",
-  "#ef765b",
-  "#14a77a",
-  "#e2a227",
-  "#9457d8",
-  "#327d9b",
-  "#dc4c84",
-  "#66717a",
-];
 const EMPTY_ANNOTATIONS: Annotations = {
   rows: {},
   cells: {},
@@ -115,207 +106,10 @@ const ARCHIVE_STORE_NAME = "archives";
 const MARK_STYLE_KEY = "tagger-mark-style-v1";
 const TAG_DRAFT_SHORTCUT = "__tag_draft__";
 const BROWSER_FILE_LIMIT_BYTES = 3 * 1024 * 1024;
-const DEFAULT_TABLE_ROW_HEIGHT = 38;
-const MIN_TABLE_ROW_HEIGHT = 24;
-const MAX_TABLE_ROW_HEIGHT = 120;
-const DEFAULT_TABLE_FONT_SIZE = 13;
-const DEFAULT_COLUMN_HEADER_FONT_SIZE = 11;
-const MIN_TABLE_FONT_SIZE = 8;
-const MAX_TABLE_FONT_SIZE = 32;
 const TABLE_OVERSCAN = 8;
-const TAG_TEMPLATE = `{
-  "schema": "tagger.tags/v1",
-  "version": 1,
-  "tags": [
-    {
-      "name": "keep",
-      "definition": "保留：满足当前筛选或研究条件的数据。",
-      "color": "#2457ff",
-      "shortcut": "1"
-    },
-    {
-      "name": "review",
-      "definition": "复核：需要人工再次确认的数据。",
-      "color": "#e2a227",
-      "shortcut": "2"
-    }
-  ],
-  "annotations": {
-    "rows": {},
-    "cells": {},
-    "columns": {},
-    "dataset": [],
-    "timestamps": {
-      "rows": {},
-      "cells": {},
-      "columns": {},
-      "dataset": {}
-    }
-  }
-}`;
 
 const isDesktop = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-const makeEmptyAnnotations = (): Annotations => ({
-  rows: {},
-  cells: {},
-  columns: {},
-  dataset: [],
-  timestamps: {
-    rows: {},
-    cells: {},
-    columns: {},
-    dataset: {},
-  },
-});
-const makeEmptyFilters = (): WorkspaceFilters => ({
-  hiddenColumns: [],
-  columnFilters: {},
-  columnValueSelections: {},
-  columnValueFilterModes: {},
-  columnTagFilters: {},
-});
-const makeEmptyLayout = (): WorkspaceLayout => ({
-  baseRowHeight: DEFAULT_TABLE_ROW_HEIGHT,
-  baseFontSize: DEFAULT_TABLE_FONT_SIZE,
-  baseColumnHeaderFontSize: DEFAULT_COLUMN_HEADER_FONT_SIZE,
-  rowHeights: {},
-  rowFontSizes: {},
-  columnFontSizes: {},
-  cellFontSizes: {},
-  columnHeaderFontSizes: {},
-});
-
-function normalizeLayout(value: unknown): WorkspaceLayout {
-  if (!value || typeof value !== "object") return makeEmptyLayout();
-  const source = value as Record<string, unknown>;
-  const numberMap = (item: unknown, min: number, max: number) => {
-    if (!item || typeof item !== "object") return {};
-    return Object.fromEntries(
-      Object.entries(item as Record<string, unknown>).flatMap(([key, entry]) => {
-        const number = Number(entry);
-        return Number.isFinite(number)
-          ? [[key, Math.min(max, Math.max(min, number))]]
-          : [];
-      }),
-    );
-  };
-  const baseRowHeight = Number(source.baseRowHeight);
-  const baseFontSize = Number(source.baseFontSize);
-  const baseColumnHeaderFontSize = Number(source.baseColumnHeaderFontSize);
-  return {
-    baseRowHeight: Number.isFinite(baseRowHeight)
-      ? Math.min(
-          MAX_TABLE_ROW_HEIGHT,
-          Math.max(MIN_TABLE_ROW_HEIGHT, baseRowHeight),
-        )
-      : DEFAULT_TABLE_ROW_HEIGHT,
-    baseFontSize: Number.isFinite(baseFontSize)
-      ? Math.min(MAX_TABLE_FONT_SIZE, Math.max(MIN_TABLE_FONT_SIZE, baseFontSize))
-      : DEFAULT_TABLE_FONT_SIZE,
-    baseColumnHeaderFontSize: Number.isFinite(baseColumnHeaderFontSize)
-      ? Math.min(
-          MAX_TABLE_FONT_SIZE,
-          Math.max(MIN_TABLE_FONT_SIZE, baseColumnHeaderFontSize),
-        )
-      : DEFAULT_COLUMN_HEADER_FONT_SIZE,
-    rowHeights: numberMap(
-      source.rowHeights,
-      MIN_TABLE_ROW_HEIGHT,
-      MAX_TABLE_ROW_HEIGHT,
-    ),
-    rowFontSizes: numberMap(
-      source.rowFontSizes,
-      MIN_TABLE_FONT_SIZE,
-      MAX_TABLE_FONT_SIZE,
-    ),
-    columnFontSizes: numberMap(
-      source.columnFontSizes,
-      MIN_TABLE_FONT_SIZE,
-      MAX_TABLE_FONT_SIZE,
-    ),
-    cellFontSizes: numberMap(
-      source.cellFontSizes,
-      MIN_TABLE_FONT_SIZE,
-      MAX_TABLE_FONT_SIZE,
-    ),
-    columnHeaderFontSizes: numberMap(
-      source.columnHeaderFontSizes,
-      MIN_TABLE_FONT_SIZE,
-      MAX_TABLE_FONT_SIZE,
-    ),
-  };
-}
-
-function cloneLayout(source: WorkspaceLayout): WorkspaceLayout {
-  const normalized = normalizeLayout(source);
-  return {
-    baseRowHeight: normalized.baseRowHeight,
-    baseFontSize: normalized.baseFontSize,
-    baseColumnHeaderFontSize: normalized.baseColumnHeaderFontSize,
-    rowHeights: { ...normalized.rowHeights },
-    rowFontSizes: { ...normalized.rowFontSizes },
-    columnFontSizes: { ...normalized.columnFontSizes },
-    cellFontSizes: { ...normalized.cellFontSizes },
-    columnHeaderFontSizes: { ...normalized.columnHeaderFontSizes },
-  };
-}
-
-function normalizeFilters(value: unknown): WorkspaceFilters {
-  if (!value || typeof value !== "object") return makeEmptyFilters();
-  const source = value as Record<string, unknown>;
-  const toStringMap = (item: unknown) => {
-    if (!item || typeof item !== "object") return {};
-    return Object.fromEntries(
-      Object.entries(item as Record<string, unknown>).flatMap(([key, entry]) =>
-        typeof entry === "string" ? [[key, entry]] : [],
-      ),
-    );
-  };
-  const toStringListMap = (item: unknown) => {
-    if (!item || typeof item !== "object") return {};
-    return Object.fromEntries(
-      Object.entries(item as Record<string, unknown>).flatMap(([key, entry]) =>
-        Array.isArray(entry)
-          ? [[key, entry.filter((part): part is string => typeof part === "string")]]
-          : [],
-      ),
-    );
-  };
-  const rawHiddenColumns = Array.isArray(source.hiddenColumns)
-    ? source.hiddenColumns
-        .filter((column): column is number => Number.isInteger(column) && column >= 0)
-    : [];
-  const modes = toStringMap(source.columnValueFilterModes);
-  const columnValueFilterModes = Object.fromEntries(
-    Object.entries(modes).flatMap(([key, mode]) =>
-      mode === "exclude" || mode === "include" ? [[key, mode]] : [],
-    ),
-  ) as Record<string, ColumnValueFilterMode>;
-  return {
-    hiddenColumns: Array.from(new Set(rawHiddenColumns)),
-    columnFilters: toStringMap(source.columnFilters),
-    columnValueSelections: toStringListMap(source.columnValueSelections),
-    columnValueFilterModes,
-    columnTagFilters: toStringMap(source.columnTagFilters),
-  };
-}
-
-function cloneFilters(source: WorkspaceFilters | null | undefined) {
-  const normalized = normalizeFilters(source);
-  return {
-    hiddenColumns: [...normalized.hiddenColumns],
-    columnFilters: { ...normalized.columnFilters },
-    columnValueSelections: Object.fromEntries(
-      Object.entries(normalized.columnValueSelections).map(([key, values]) => [
-        key,
-        [...values],
-      ]),
-    ),
-    columnValueFilterModes: { ...normalized.columnValueFilterModes },
-    columnTagFilters: { ...normalized.columnTagFilters },
-  };
-}
 
 function initialArchives(): Array<ArchiveSlot | null> {
   if (typeof window === "undefined") return Array(10).fill(null);
@@ -424,18 +218,6 @@ function parseDelimitedFile(
   return parseFileInWorker(file, delimiter, onProgress);
 }
 
-function serializeDelimited(data: ParsedData, delimiter: string) {
-  const escape = (value: string) => {
-    const text = String(value ?? "");
-    return /["\n\r\t,;]/.test(text) || text.includes(delimiter)
-      ? `"${text.replace(/"/g, '""')}"`
-      : text;
-  };
-  return [data.headers, ...data.rows]
-    .map((row) => row.map(escape).join(delimiter))
-    .join("\n");
-}
-
 function downloadBlob(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -484,405 +266,6 @@ async function exportFile(
     content: Array.from(bytes),
   });
   return true;
-}
-
-function serializeTagsExport(
-  sourceFileName: string | null,
-  delimiter: string,
-  tags: Record<string, Tag>,
-  annotations: Annotations,
-  layout: WorkspaceLayout = makeEmptyLayout(),
-) {
-  const exportedAt = new Date().toISOString();
-  const normalizedAnnotations = normalizeAnnotations(annotations);
-  return JSON.stringify(
-    {
-      schema: "tagger.tags/v1",
-      version: 1,
-      exported_at: exportedAt,
-      source: {
-        file: sourceFileName,
-        delimiter: delimiter === "\t" ? "tab" : "comma",
-      },
-      tags,
-      annotations: normalizedAnnotations,
-      annotation_events: buildAnnotationEvents(normalizedAnnotations),
-      layout: cloneLayout(layout),
-    },
-    null,
-    2,
-  );
-}
-
-function buildAnnotationEvents(annotations: Annotations) {
-  const events: Array<Record<string, string>> = [];
-  const add = (
-    scope: string,
-    tag: string,
-    timestamp: string,
-    extra: Record<string, string> = {},
-  ) => {
-    if (timestamp) events.push({ scope, tag, timestamp, ...extra });
-  };
-  Object.entries(annotations.timestamps.rows).forEach(([rowId, values]) => {
-    const tags = annotations.rows[rowId] ?? [];
-    Object.entries(values).forEach(([tag, timestamp]) => {
-      if (tags.includes(tag)) add("row", tag, timestamp, { row_id: rowId });
-    });
-  });
-  Object.entries(annotations.timestamps.cells).forEach(([rowId, columns]) => {
-    Object.entries(columns).forEach(([column, values]) => {
-      const tags = annotations.cells[rowId]?.[column] ?? [];
-      Object.entries(values).forEach(([tag, timestamp]) => {
-        if (tags.includes(tag))
-          add("cell", tag, timestamp, { row_id: rowId, column });
-      });
-    });
-  });
-  Object.entries(annotations.timestamps.columns).forEach(([column, values]) => {
-    const tags = annotations.columns[column] ?? [];
-    Object.entries(values).forEach(([tag, timestamp]) => {
-      if (tags.includes(tag)) add("column", tag, timestamp, { column });
-    });
-  });
-  Object.entries(annotations.timestamps.dataset).forEach(([tag, timestamp]) => {
-    if (annotations.dataset.includes(tag)) add("dataset", tag, timestamp);
-  });
-  return events;
-}
-
-function crc32(bytes: Uint8Array) {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1)
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function createStoredZip(files: Array<{ name: string; content: string }>) {
-  const encoder = new TextEncoder();
-  const localParts: Uint8Array[] = [];
-  const centralParts: Uint8Array[] = [];
-  let localOffset = 0;
-  const write16 = (view: DataView, offset: number, value: number) =>
-    view.setUint16(offset, value, true);
-  const write32 = (view: DataView, offset: number, value: number) =>
-    view.setUint32(offset, value, true);
-
-  files.forEach((file) => {
-    const name = encoder.encode(file.name);
-    const content = encoder.encode(file.content);
-    const checksum = crc32(content);
-    const local = new Uint8Array(30 + name.length);
-    const localView = new DataView(local.buffer);
-    write32(localView, 0, 0x04034b50);
-    write16(localView, 4, 20);
-    write16(localView, 8, 0);
-    write32(localView, 14, checksum);
-    write32(localView, 18, content.length);
-    write32(localView, 22, content.length);
-    write16(localView, 26, name.length);
-    local.set(name, 30);
-    localParts.push(local, content);
-
-    const central = new Uint8Array(46 + name.length);
-    const centralView = new DataView(central.buffer);
-    write32(centralView, 0, 0x02014b50);
-    write16(centralView, 4, 20);
-    write16(centralView, 6, 20);
-    write32(centralView, 16, checksum);
-    write32(centralView, 20, content.length);
-    write32(centralView, 24, content.length);
-    write16(centralView, 28, name.length);
-    write32(centralView, 42, localOffset);
-    central.set(name, 46);
-    centralParts.push(central);
-    localOffset += local.length + content.length;
-  });
-
-  const centralOffset = localOffset;
-  const centralSize = centralParts.reduce((total, part) => total + part.length, 0);
-  const end = new Uint8Array(22);
-  const endView = new DataView(end.buffer);
-  write32(endView, 0, 0x06054b50);
-  write16(endView, 8, files.length);
-  write16(endView, 10, files.length);
-  write32(endView, 12, centralSize);
-  write32(endView, 16, centralOffset);
-  const blobParts = [...localParts, ...centralParts, end].map(
-    (part) => part.buffer as ArrayBuffer,
-  );
-  return new Blob(blobParts, {
-    type: "application/zip",
-  });
-}
-
-function safeBundleName(name: string) {
-  return (
-    name
-      .replace(/\.(csv|tsv)$/i, "")
-      .replace(/[\\/:*?"<>|]/g, "_")
-      .trim()
-      .slice(0, 80) || "data"
-  );
-}
-
-function createArchiveBundle(slots: ArchiveSlot[]) {
-  const files = slots.flatMap((slot, index) => {
-    const base = safeBundleName(slot.fileName);
-    const folder = `${String(index + 1).padStart(2, "0")}-${base}`;
-    const tableName = `${base}${slot.delimiter === "\t" ? ".tsv" : ".csv"}`;
-    return [
-      {
-        name: `${folder}/${tableName}`,
-        content: serializeDelimited(slot.data, slot.delimiter),
-      },
-      {
-        name: `${folder}/${base}.tags.json`,
-        content: serializeTagsExport(
-          slot.fileName,
-          slot.delimiter,
-          slot.tags,
-          slot.annotations,
-          slot.layout,
-        ),
-      },
-      {
-        name: `${folder}/tagger-tags-template.json`,
-        content: TAG_TEMPLATE,
-      },
-    ];
-  });
-  return createStoredZip(files);
-}
-
-function cloneAnnotations(source: Annotations): Annotations {
-  const timestamps = normalizeAnnotationTimestamps(source.timestamps);
-  return {
-    rows: Object.fromEntries(
-      Object.entries(source.rows).map(([key, value]) => [key, [...value]]),
-    ),
-    cells: Object.fromEntries(
-      Object.entries(source.cells).map(([row, cells]) => [
-        row,
-        Object.fromEntries(
-          Object.entries(cells).map(([column, value]) => [column, [...value]]),
-        ),
-      ]),
-    ),
-    columns: Object.fromEntries(
-      Object.entries(source.columns).map(([key, value]) => [key, [...value]]),
-    ),
-    dataset: [...source.dataset],
-    timestamps: {
-      rows: Object.fromEntries(
-        Object.entries(timestamps.rows).map(([key, value]) => [key, { ...value }]),
-      ),
-      cells: Object.fromEntries(
-        Object.entries(timestamps.cells).map(([row, columns]) => [
-          row,
-          Object.fromEntries(
-            Object.entries(columns).map(([column, value]) => [column, { ...value }]),
-          ),
-        ]),
-      ),
-      columns: Object.fromEntries(
-        Object.entries(timestamps.columns).map(([key, value]) => [key, { ...value }]),
-      ),
-      dataset: { ...timestamps.dataset },
-    },
-  };
-}
-
-function cloneData(source: ParsedData): ParsedData {
-  return {
-    ...source,
-    headers: [...source.headers],
-    rows: source.rows.map((row) => [...row]),
-  };
-}
-
-function cloneTags(source: Record<string, Tag>): Record<string, Tag> {
-  return Object.fromEntries(
-    Object.entries(source).map(([name, tag]) => [name, { ...tag }]),
-  );
-}
-
-function normalizeAnnotationTimestamps(value: unknown): AnnotationTimestamps {
-  if (!value || typeof value !== "object")
-    return makeEmptyAnnotations().timestamps;
-  const source = value as Record<string, unknown>;
-  const toTimestampMap = (item: unknown): Record<string, string> => {
-    if (!item || typeof item !== "object") return {};
-    return Object.fromEntries(
-      Object.entries(item as Record<string, unknown>).flatMap(([key, timestamp]) =>
-        typeof timestamp === "string" && timestamp ? [[key, timestamp]] : [],
-      ),
-    );
-  };
-  const toNestedTimestampMap = (item: unknown) => {
-    if (!item || typeof item !== "object") return {};
-    return Object.fromEntries(
-      Object.entries(item as Record<string, unknown>).map(([key, values]) => [
-        key,
-        toTimestampMap(values),
-      ]),
-    );
-  };
-  const rawCells = source.cells;
-  const cells =
-    rawCells && typeof rawCells === "object"
-      ? Object.fromEntries(
-          Object.entries(rawCells as Record<string, unknown>).map(
-            ([row, columns]) => [row, toNestedTimestampMap(columns)],
-          ),
-        )
-      : {};
-  return {
-    rows: toNestedTimestampMap(source.rows),
-    cells,
-    columns: toNestedTimestampMap(source.columns),
-    dataset: toTimestampMap(source.dataset),
-  };
-}
-
-function normalizeAnnotations(value: unknown): Annotations {
-  if (!value || typeof value !== "object") return makeEmptyAnnotations();
-  const source = value as Record<string, unknown>;
-  const toList = (item: unknown) =>
-    Array.isArray(item)
-      ? item.filter((tag): tag is string => typeof tag === "string")
-      : [];
-  const toMap = (item: unknown) => {
-    if (!item || typeof item !== "object") return {};
-    return Object.fromEntries(
-      Object.entries(item as Record<string, unknown>).map(([key, tags]) => [
-        key,
-        toList(tags),
-      ]),
-    );
-  };
-  const cells =
-    source.cells && typeof source.cells === "object"
-      ? Object.fromEntries(
-          Object.entries(source.cells as Record<string, unknown>).map(
-            ([row, columns]) => [row, toMap(columns)],
-          ),
-        )
-      : {};
-  return {
-    rows: toMap(source.rows),
-    cells,
-    columns: toMap(source.columns),
-    dataset: toList(source.dataset),
-    timestamps: normalizeAnnotationTimestamps(
-      source.timestamps ?? source.annotation_timestamps,
-    ),
-  };
-}
-
-function parseTagExportContent(content: string): ParsedTagImport {
-  const parsed = JSON.parse(content) as Record<string, unknown>;
-  const raw = parsed.tags ?? parsed.tag_definitions ?? parsed;
-  const imported: Record<string, Tag> = {};
-  const addTag = (name: string, value: unknown) => {
-    const tag =
-      typeof value === "string"
-        ? { definition: value }
-        : value && typeof value === "object"
-          ? (value as Partial<Tag>)
-          : {};
-    imported[name] = {
-      name,
-      definition: tag.definition ?? "",
-      color:
-        tag.color ?? TAG_COLORS[Object.keys(imported).length % TAG_COLORS.length],
-      shortcut: tag.shortcut ?? "",
-    };
-  };
-  if (Array.isArray(raw))
-    raw.forEach((tag) => {
-      if (tag && typeof tag === "object" && "name" in tag) {
-        const name = String((tag as { name: unknown }).name).trim();
-        if (name) addTag(name, tag);
-      }
-    });
-  else if (raw && typeof raw === "object")
-    Object.entries(raw as Record<string, unknown>).forEach(([name, value]) => {
-      if (name !== "schema" && name !== "version" && name !== "source")
-        addTag(name, value);
-    });
-  if (!Object.keys(imported).length) throw new Error("没有找到标签");
-  const hasAnnotations =
-    !!parsed.annotations && typeof parsed.annotations === "object";
-  const hasLayout = !!parsed.layout && typeof parsed.layout === "object";
-  return {
-    tags: imported,
-    annotations: hasAnnotations
-      ? normalizeAnnotations(parsed.annotations)
-      : makeEmptyAnnotations(),
-    layout: normalizeLayout(parsed.layout),
-    hasAnnotations,
-    hasLayout,
-  };
-}
-
-function isTableFileName(name: string) {
-  return /\.(csv|tsv)$/i.test(name);
-}
-
-function isTagFileName(name: string) {
-  return /\.tags\.json$/i.test(name) || /\.json$/i.test(name);
-}
-
-function tableBaseName(name: string) {
-  return name
-    .split(/[\\/]/)
-    .pop()!
-    .replace(/\.(csv|tsv)$/i, "")
-    .toLowerCase();
-}
-
-function tagBaseName(name: string) {
-  return name
-    .split(/[\\/]/)
-    .pop()!
-    .replace(/\.tags\.json$/i, "")
-    .replace(/\.json$/i, "")
-    .toLowerCase();
-}
-
-function readStoredZipBytes(bytes: Uint8Array) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const decoder = new TextDecoder();
-  const entries: Array<{ name: string; content: string }> = [];
-  let offset = 0;
-  while (offset + 4 <= bytes.byteLength) {
-    const signature = view.getUint32(offset, true);
-    if (signature === 0x02014b50 || signature === 0x06054b50) break;
-    if (signature !== 0x04034b50 || offset + 30 > bytes.byteLength)
-      throw new Error("只支持 Tagger 导出的 ZIP 文件");
-    const flags = view.getUint16(offset + 6, true);
-    const compression = view.getUint16(offset + 8, true);
-    const compressedSize = view.getUint32(offset + 18, true);
-    const nameLength = view.getUint16(offset + 26, true);
-    const extraLength = view.getUint16(offset + 28, true);
-    if (flags & 0x08 || compression !== 0)
-      throw new Error("ZIP 需要使用 Tagger 导出的未压缩格式");
-    const nameStart = offset + 30;
-    const dataStart = nameStart + nameLength + extraLength;
-    const dataEnd = dataStart + compressedSize;
-    if (dataEnd > bytes.byteLength) throw new Error("ZIP 文件不完整");
-    entries.push({
-      name: decoder.decode(bytes.subarray(nameStart, nameStart + nameLength)),
-      content: decoder.decode(bytes.subarray(dataStart, dataEnd)),
-    });
-    offset = dataEnd;
-  }
-  if (!entries.length) throw new Error("ZIP 中没有可导入的表格");
-  return entries;
 }
 
 async function readStoredZip(file: File) {
@@ -992,17 +375,19 @@ function shortcutMatches(
   return false;
 }
 
-function App() {
-  const [fileName, setFileName] = useState<string | null>(null);
+function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
+  const bridgeRef = useRef(projectEditor);
+  bridgeRef.current = projectEditor;
+  const [fileName, setFileName] = useState<string | null>(projectEditor?.name ?? null);
   const [filePath, setFilePath] = useState<string | null>(null);
-  const [delimiter, setDelimiter] = useState(",");
+  const [delimiter, setDelimiter] = useState(projectEditor?.delimiter ?? ",");
   const [fileSizeBytes, setFileSizeBytes] = useState(0);
-  const [data, setData] = useState<ParsedData | null>(null);
-  const [tags, setTags] = useState<Record<string, Tag>>({});
+  const [data, setData] = useState<ParsedData | null>(projectEditor?.state.data ?? null);
+  const [tags, setTags] = useState<Record<string, Tag>>(projectEditor?.state.tags ?? {});
   const [annotations, setAnnotations] =
-    useState<Annotations>(makeEmptyAnnotations);
+    useState<Annotations>(projectEditor?.state.annotations ?? makeEmptyAnnotations);
   const [archives, setArchives] =
-    useState<Array<ArchiveSlot | null>>(initialArchives);
+    useState<Array<ArchiveSlot | null>>(() => projectEditor ? [] : initialArchives());
   const [archivesReady, setArchivesReady] = useState(false);
   const [archiveScreen, setArchiveScreen] = useState(false);
   const [archiveImportMode, setArchiveImportMode] =
@@ -1027,11 +412,17 @@ function App() {
     new Set(),
   );
   const [selectedRange, setSelectedRange] = useState<CellRange | null>(null);
+  const referencedRange = useRef<{
+    range: CellRange;
+    rows: Set<number>;
+    columns: Set<number>;
+  }>();
   const [globalValue, setGlobalValue] = useState("");
+  const [datasetSelected, setDatasetSelected] = useState(false);
   const [hiddenColumns, setHiddenColumns] = useState<Set<number>>(new Set());
   const [showColumnVisibility, setShowColumnVisibility] = useState(false);
   const [showTableSettings, setShowTableSettings] = useState(false);
-  const [layout, setLayout] = useState<WorkspaceLayout>(makeEmptyLayout);
+  const [layout, setLayout] = useState<WorkspaceLayout>(projectEditor?.state.layout ?? makeEmptyLayout);
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>(
     {},
   );
@@ -1176,6 +567,7 @@ function App() {
       nextFilters: WorkspaceFilters = getCurrentFilters(),
       nextLayout: WorkspaceLayout = layout,
     ) => {
+      if (bridgeRef.current) return;
       if (storageKey)
         localStorage.setItem(
           storageKey,
@@ -1312,6 +704,7 @@ function App() {
   };
 
   useEffect(() => {
+    if (bridgeRef.current) return;
     if (localStorage.getItem(ARCHIVE_IDB_MARKER) !== "1") {
       setArchivesReady(true);
       return;
@@ -1718,11 +1111,7 @@ function App() {
         entries
           .filter((entry) => isTableFileName(entry.name))
           .forEach((entry) => {
-            const tagEntry = entries.find(
-              (candidate) =>
-                isTagFileName(candidate.name) &&
-                tagBaseName(candidate.name) === tableBaseName(entry.name),
-            );
+            const tagEntry = findTagEntry(entries, entry.name);
             pairs.push({
               fileName: entry.name.split(/[\\/]/).pop() || entry.name,
               content: entry.content,
@@ -1799,11 +1188,7 @@ function App() {
         const entries = await readStoredZip(file);
         const tableEntries = entries.filter((entry) => isTableFileName(entry.name));
         tableEntries.forEach((entry) => {
-          const tagEntry = entries.find(
-            (candidate) =>
-              isTagFileName(candidate.name) &&
-              tagBaseName(candidate.name) === tableBaseName(entry.name),
-          );
+          const tagEntry = findTagEntry(entries, entry.name);
           pairs.push({
             fileName: entry.name.split(/[\\/]/).pop() || entry.name,
             content: entry.content,
@@ -1994,6 +1379,36 @@ function App() {
           filters: cloneFilters(getCurrentFilters()),
         }
       : null;
+  const incomingSnapshotRef = useRef("");
+  const emittedSnapshotRef = useRef("");
+  useEffect(() => {
+    if (!projectEditor || !data) return;
+    const incoming = JSON.stringify(projectEditor.state);
+    const incomingKey = `${projectEditor.resetKey}:${incoming}`;
+    const local = currentSnapshot()!;
+    const serialized = JSON.stringify(local);
+    if (incomingSnapshotRef.current !== incomingKey) {
+      incomingSnapshotRef.current = incomingKey;
+      if (incoming !== emittedSnapshotRef.current && incoming !== serialized) {
+        const next = projectEditor.state;
+        setData(next.data); setTags(next.tags); setAnnotations(next.annotations); setLayout(next.layout);
+        setHiddenColumns(new Set(next.filters.hiddenColumns));
+        setColumnFilters(next.filters.columnFilters); setColumnValueSelections(next.filters.columnValueSelections);
+        setColumnValueFilterModes(next.filters.columnValueFilterModes); setColumnTagFilters(next.filters.columnTagFilters);
+        if (!sameEditorContent(local, next)) {
+          historyRef.current = []; futureRef.current = [];
+          setEditingCell(null);
+        }
+        emittedSnapshotRef.current = incoming;
+        return;
+      }
+    }
+    if (serialized !== emittedSnapshotRef.current) {
+      emittedSnapshotRef.current = serialized;
+      projectEditor.onChange(local);
+    }
+  }, [projectEditor?.state, projectEditor?.resetKey, data, tags, annotations, layout, hiddenColumns, columnFilters, columnValueSelections, columnValueFilterModes, columnTagFilters]);
+
   const rememberChange = () => {
     const snapshot = currentSnapshot();
     if (!snapshot) return;
@@ -2023,6 +1438,14 @@ function App() {
     async (dataOverride?: ParsedData) => {
       const dataToSave = dataOverride ?? data;
       if (!dataToSave || !fileName) return true;
+      if (bridgeRef.current) {
+        try {
+          await bridgeRef.current.onSave({ data: dataToSave, tags, annotations, layout, filters: getCurrentFilters() });
+          setIsDirty(false);
+          showNotice("已保存到本机");
+          return true;
+        } catch (error) { showNotice(`保存失败：${String(error)}`); return false; }
+      }
       if (isSavingRef.current) return false;
       const revisionAtStart = workspaceRevisionRef.current;
       const tagsToSave = cloneTags(tags);
@@ -2241,6 +1664,7 @@ function App() {
   };
 
   const returnHome = () => {
+    if (bridgeRef.current) { commitEditing(); bridgeRef.current.onBack(); return; }
     const pendingData = commitEditing();
     const hasPendingEdit = !!editingCell && !!data && pendingData !== data;
     if (isDirty || hasPendingEdit) {
@@ -2362,6 +1786,75 @@ function App() {
     }
     setOpenColumnFilter(null);
   };
+  const getRowTags = (row: number) => annotations.rows[`row-${row}`] ?? [];
+  const getCellTags = (row: number, column: string) =>
+    annotations.cells[`row-${row}`]?.[column] ?? [];
+  const getColumnTags = (column: string) => annotations.columns[column] ?? [];
+  const getEffectiveCellTags = (row: number, column: string) =>
+    Array.from(
+      new Set([
+        ...annotations.dataset,
+        ...getColumnTags(column),
+        ...getRowTags(row),
+        ...getCellTags(row, column),
+      ]),
+    );
+
+  const activeColumnFilters = useMemo(
+    () => Object.entries(columnFilters).filter(([, value]) => value.trim()),
+    [columnFilters],
+  );
+  const activeColumnTagFilters = useMemo(
+    () => Object.entries(columnTagFilters).filter(([, value]) => value.trim()),
+    [columnTagFilters],
+  );
+  const activeColumnValueFilters = useMemo(
+    () => Object.entries(columnValueSelections),
+    [columnValueSelections],
+  );
+  const hasColumnValueFilter = (header: string) =>
+    Object.prototype.hasOwnProperty.call(columnValueSelections, header);
+  const visibleRows = useMemo(() => {
+    if (!data) return [];
+    const search = globalValue.trim().toLowerCase();
+    return data.rows
+      .map((row, index) => ({ row, index }))
+      .filter(({ row, index }) => {
+        const globalMatch =
+          !search ||
+          row.some((cell) => cell.toLowerCase().includes(search));
+        const valueMatch = activeColumnFilters.every(([header, value]) =>
+          row[data.headers.indexOf(header)]
+            ?.toLowerCase()
+            .includes(value.trim().toLowerCase()),
+        );
+        const selectedValueMatch = activeColumnValueFilters.every(
+          ([header, values]) => {
+            const value = row[data.headers.indexOf(header)] ?? "";
+            return columnValueFilterModes[header] === "exclude"
+              ? !values.includes(value)
+              : values.includes(value);
+          },
+        );
+        const tagMatch = activeColumnTagFilters.every(
+          ([header, tag]) =>
+            getEffectiveCellTags(index, header).includes(tag),
+        );
+        return globalMatch && valueMatch && selectedValueMatch && tagMatch;
+      });
+  }, [
+    activeColumnFilters,
+    activeColumnValueFilters,
+    activeColumnTagFilters,
+    columnValueFilterModes,
+    data,
+    globalValue,
+    annotations,
+  ]);
+
+  const visibleColumnIndexes = data
+    ? data.headers.map((_, index) => index).filter((index) => !hiddenColumns.has(index))
+    : [];
   const rangeBounds = selectedRange
     ? {
         top: Math.min(selectedRange.startRow, selectedRange.endRow),
@@ -2370,36 +1863,32 @@ function App() {
         right: Math.max(selectedRange.startCol, selectedRange.endCol),
       }
     : null;
-  const rangeSize = rangeBounds
-    ? (rangeBounds.bottom - rangeBounds.top + 1) *
-      (rangeBounds.right - rangeBounds.left + 1)
-    : 0;
+  const visibleRowIndexes = visibleRows.map(item => item.index);
+  const exactReference = referencedRange.current?.range === selectedRange ? referencedRange.current : undefined;
+  const selection = visibleSelection(
+    selectedRange,
+    exactReference ? visibleRowIndexes.filter(row => exactReference.rows.has(row)) : visibleRowIndexes,
+    exactReference ? visibleColumnIndexes.filter(column => exactReference.columns.has(column)) : visibleColumnIndexes,
+  );
+  const selectionRowSet = new Set(selection.rows);
+  const selectionColumnSet = new Set(selection.columns);
+  const rangeSize = selection.rows.length * selection.columns.length;
   const hasCellSelection =
     !!rangeBounds || selectedRows.size > 0 || selectedColumns.size > 0;
   const selectionIsWholeTable =
     !!data &&
     !!rangeBounds &&
-    rangeBounds.top === 0 &&
-    rangeBounds.left === 0 &&
-    rangeBounds.bottom === data.rows.length - 1 &&
-    rangeBounds.right === data.headers.length - 1;
+    selection.rows.length === data.rows.length &&
+    selection.columns.length === data.headers.length;
   const selectedRowsForFormatting = () => {
     if (!data) return [];
-    if (rangeBounds)
-      return Array.from(
-        { length: rangeBounds.bottom - rangeBounds.top + 1 },
-        (_, offset) => rangeBounds.top + offset,
-      );
-    return Array.from(selectedRows).sort((left, right) => left - right);
+    if (rangeBounds) return selection.rows;
+    return visibleRowIndexes.filter(row => selectedRows.has(row));
   };
   const selectedColumnsForFormatting = () => {
     if (!data) return [];
-    if (rangeBounds)
-      return Array.from(
-        { length: rangeBounds.right - rangeBounds.left + 1 },
-        (_, offset) => rangeBounds.left + offset,
-      );
-    return Array.from(selectedColumns).sort((left, right) => left - right);
+    if (rangeBounds) return selection.columns;
+    return visibleColumnIndexes.filter(column => selectedColumns.has(column));
   };
   const commitLayoutChange = (next: WorkspaceLayout) => {
     const normalized = cloneLayout(next);
@@ -2422,21 +1911,17 @@ function App() {
       next.columnFontSizes = {};
       next.cellFontSizes = {};
     } else if (rangeBounds) {
-      for (let row = rangeBounds.top; row <= rangeBounds.bottom; row += 1)
-        for (
-          let column = rangeBounds.left;
-          column <= rangeBounds.right;
-          column += 1
-        )
+      for (const row of selection.rows)
+        for (const column of selection.columns)
           next.cellFontSizes[`${row}:${column}`] = fontSize;
     } else if (selectedRows.size) {
-      selectedRows.forEach((row) => {
+      Array.from(selectedRows).filter(row => visibleRowIndexes.includes(row)).forEach((row) => {
         next.rowFontSizes[String(row)] = fontSize;
         for (let column = 0; column < data.headers.length; column += 1)
           delete next.cellFontSizes[`${row}:${column}`];
       });
     } else {
-      selectedColumns.forEach((column) => {
+      Array.from(selectedColumns).filter(column => visibleColumnIndexes.includes(column)).forEach((column) => {
         next.columnFontSizes[String(column)] = fontSize;
         for (let row = 0; row < data.rows.length; row += 1)
           delete next.cellFontSizes[`${row}:${column}`];
@@ -2493,14 +1978,10 @@ function App() {
     const rows = selectedRowsForFormatting();
     const columns = selectedColumnsForFormatting();
     if (rangeBounds) {
-      for (let row = rangeBounds.top; row <= rangeBounds.bottom; row += 1) {
+      for (const row of selection.rows) {
         delete next.rowHeights[String(row)];
         delete next.rowFontSizes[String(row)];
-        for (
-          let column = rangeBounds.left;
-          column <= rangeBounds.right;
-          column += 1
-        )
+        for (const column of selection.columns)
           delete next.cellFontSizes[`${row}:${column}`];
       }
       columns.forEach((column) => {
@@ -2532,27 +2013,13 @@ function App() {
       : selectedRows.size
         ? "row"
         : "dataset";
-  const scopeLabel = {
+  const scopeLabel = currentScope === "dataset" && !datasetSelected ? "未选择" : {
     cell: "单元格",
     range: "范围",
     row: "行",
     column: "列",
     dataset: "表格",
   }[currentScope];
-
-  const getRowTags = (row: number) => annotations.rows[`row-${row}`] ?? [];
-  const getCellTags = (row: number, column: string) =>
-    annotations.cells[`row-${row}`]?.[column] ?? [];
-  const getColumnTags = (column: string) => annotations.columns[column] ?? [];
-  const getEffectiveCellTags = (row: number, column: string) =>
-    Array.from(
-      new Set([
-        ...annotations.dataset,
-        ...getColumnTags(column),
-        ...getRowTags(row),
-        ...getCellTags(row, column),
-      ]),
-    );
 
   const columnUniqueValues = useMemo(() => {
     if (!data || !openColumnFilter) return {} as Record<string, string[]>;
@@ -2600,15 +2067,11 @@ function App() {
     if (scope === "cell" && selectedRange)
       cell(selectedRange.startRow, selectedRange.startCol);
     if (scope === "range" && rangeBounds)
-      for (let row = rangeBounds.top; row <= rangeBounds.bottom; row += 1)
-        for (
-          let column = rangeBounds.left;
-          column <= rangeBounds.right;
-          column += 1
-        )
+      for (const row of selection.rows)
+        for (const column of selection.columns)
           cell(row, column);
     if (scope === "row")
-      selectedRows.forEach((row) =>
+      Array.from(selectedRows).filter(row => visibleRowIndexes.includes(row)).forEach((row) =>
         calls.push(
           enqueueDesktopWrite(() =>
             invoke(
@@ -2631,7 +2094,7 @@ function App() {
         ),
       );
     if (scope === "column")
-      selectedColumns.forEach((column) =>
+      Array.from(selectedColumns).filter(column => visibleColumnIndexes.includes(column)).forEach((column) =>
         calls.push(
           enqueueDesktopWrite(() =>
             invoke(
@@ -2675,6 +2138,7 @@ function App() {
   const applyTag = useCallback(
     async (tagName: string, remove = false) => {
       if (!data) return;
+      if (currentScope === "dataset" && !datasetSelected) { showNotice("先选择行、列或单元格；整表标注请点击「标注整表」"); return; }
       const next = cloneAnnotations(annotations);
       const timestamp = new Date().toISOString();
       const updateTag = (
@@ -2700,15 +2164,11 @@ function App() {
         );
       };
       if ((currentScope === "cell" || currentScope === "range") && rangeBounds)
-        for (let row = rangeBounds.top; row <= rangeBounds.bottom; row += 1)
-          for (
-            let column = rangeBounds.left;
-            column <= rangeBounds.right;
-            column += 1
-          )
+        for (const row of selection.rows)
+          for (const column of selection.columns)
             applyCell(row, column);
       else if (currentScope === "row")
-        selectedRows.forEach((row) => {
+        Array.from(selectedRows).filter(row => visibleRowIndexes.includes(row)).forEach((row) => {
           const id = `row-${row}`;
           next.timestamps.rows[id] ??= {};
           next.rows[id] = updateTag(
@@ -2717,7 +2177,7 @@ function App() {
           );
         });
       else if (currentScope === "column")
-        selectedColumns.forEach((column) => {
+        Array.from(selectedColumns).filter(column => visibleColumnIndexes.includes(column)).forEach((column) => {
           const header = data.headers[column];
           next.timestamps.columns[header] ??= {};
           next.columns[header] = updateTag(
@@ -2738,11 +2198,14 @@ function App() {
       }
     },
     [
+      datasetSelected,
       annotations,
       currentScope,
       data,
       persistBrowserState,
       rangeBounds,
+      visibleRows,
+      hiddenColumns,
       selectedColumns,
       selectedRows,
       showNotice,
@@ -2970,7 +2433,7 @@ function App() {
       const imported = parseTagExportContent(await file.text());
       const nextTags = { ...tags, ...imported.tags };
       const nextAnnotations = imported.hasAnnotations
-        ? imported.annotations
+        ? mergeAnnotations(annotations, imported.annotations, data!, nextTags)
         : annotations;
       const nextLayout = imported.hasLayout ? imported.layout : layout;
       rememberChange();
@@ -3027,57 +2490,6 @@ function App() {
     return count;
   };
 
-  const activeColumnFilters = useMemo(
-    () => Object.entries(columnFilters).filter(([, value]) => value.trim()),
-    [columnFilters],
-  );
-  const activeColumnTagFilters = useMemo(
-    () => Object.entries(columnTagFilters).filter(([, value]) => value.trim()),
-    [columnTagFilters],
-  );
-  const activeColumnValueFilters = useMemo(
-    () => Object.entries(columnValueSelections),
-    [columnValueSelections],
-  );
-  const hasColumnValueFilter = (header: string) =>
-    Object.prototype.hasOwnProperty.call(columnValueSelections, header);
-  const visibleRows = useMemo(() => {
-    if (!data) return [];
-    const search = globalValue.trim().toLowerCase();
-    return data.rows
-      .map((row, index) => ({ row, index }))
-      .filter(({ row, index }) => {
-        const globalMatch =
-          !search ||
-          row.some((cell) => cell.toLowerCase().includes(search));
-        const valueMatch = activeColumnFilters.every(([header, value]) =>
-          row[data.headers.indexOf(header)]
-            ?.toLowerCase()
-            .includes(value.trim().toLowerCase()),
-        );
-        const selectedValueMatch = activeColumnValueFilters.every(
-          ([header, values]) => {
-            const value = row[data.headers.indexOf(header)] ?? "";
-            return columnValueFilterModes[header] === "exclude"
-              ? !values.includes(value)
-              : values.includes(value);
-          },
-        );
-        const tagMatch = activeColumnTagFilters.every(
-          ([header, tag]) =>
-            getEffectiveCellTags(index, header).includes(tag),
-        );
-        return globalMatch && valueMatch && selectedValueMatch && tagMatch;
-      });
-  }, [
-    activeColumnFilters,
-    activeColumnValueFilters,
-    activeColumnTagFilters,
-    columnValueFilterModes,
-    data,
-    globalValue,
-    annotations,
-  ]);
 
   useEffect(() => {
     const element = tableWrapRef.current;
@@ -3200,14 +2612,14 @@ function App() {
     commitEditing();
   };
   const selectAllCells = () => {
-    if (!data || data.rows.length === 0) return;
+    if (!data || !visibleRowIndexes.length || !visibleColumnIndexes.length) return;
     setSelectedRows(new Set());
     setSelectedColumns(new Set());
     setSelectedRange({
-      startRow: 0,
-      startCol: 0,
-      endRow: data.rows.length - 1,
-      endCol: data.headers.length - 1,
+      startRow: visibleRowIndexes[0],
+      startCol: visibleColumnIndexes[0],
+      endRow: visibleRowIndexes[visibleRowIndexes.length - 1],
+      endCol: visibleColumnIndexes[visibleColumnIndexes.length - 1],
     });
   };
   const moveSelection = (
@@ -3222,11 +2634,9 @@ function App() {
     const column =
       selectedRange?.endCol ??
       (selectedColumns.size ? Math.min(...selectedColumns) : 0);
-    const nextRow = Math.max(0, Math.min(data.rows.length - 1, row + rowDelta));
-    const nextColumn = Math.max(
-      0,
-      Math.min(data.headers.length - 1, column + columnDelta),
-    );
+    const nextRow = moveVisible(row, rowDelta, visibleRowIndexes);
+    const nextColumn = moveVisible(column, columnDelta, visibleColumnIndexes);
+    if (nextRow === undefined || nextColumn === undefined) return;
     setSelectedRows(new Set());
     setSelectedColumns(new Set());
     setSelectedRange((previous) =>
@@ -3244,7 +2654,7 @@ function App() {
     if (
       !data ||
       editorMode !== "tagger" ||
-      (!rangeBounds && selectedRows.size === 0 && selectedColumns.size === 0)
+      (!datasetSelected && !rangeBounds && selectedRows.size === 0 && selectedColumns.size === 0)
     )
       return;
     const next = cloneAnnotations(annotations);
@@ -3263,15 +2673,11 @@ function App() {
       }
     };
     if (rangeBounds)
-      for (let row = rangeBounds.top; row <= rangeBounds.bottom; row += 1)
-        for (
-          let column = rangeBounds.left;
-          column <= rangeBounds.right;
-          column += 1
-        )
+      for (const row of selection.rows)
+        for (const column of selection.columns)
           clearCell(row, column);
     else if (selectedRows.size)
-      selectedRows.forEach((row) => {
+      Array.from(selectedRows).filter(row => visibleRowIndexes.includes(row)).forEach((row) => {
         const id = `row-${row}`;
         if (next.rows[id]?.length || next.timestamps.rows[id]) {
           next.rows[id] = [];
@@ -3280,7 +2686,7 @@ function App() {
         }
       });
     else if (selectedColumns.size)
-      selectedColumns.forEach((column) => {
+      Array.from(selectedColumns).filter(column => visibleColumnIndexes.includes(column)).forEach((column) => {
         const header = data.headers[column];
         if (next.columns[header]?.length || next.timestamps.columns[header]) {
           next.columns[header] = [];
@@ -3288,6 +2694,7 @@ function App() {
           changed = true;
         }
       });
+    if (datasetSelected && currentScope === "dataset") { next.dataset = []; next.timestamps.dataset = {}; changed = true; }
     if (!changed) return;
     rememberChange();
     setAnnotations(next);
@@ -3309,18 +2716,15 @@ function App() {
     }
     if (
       !data ||
-      (!rangeBounds && selectedRows.size === 0 && selectedColumns.size === 0)
+      (!datasetSelected && !rangeBounds && selectedRows.size === 0 && selectedColumns.size === 0)
     )
       return;
     let changed = false;
     const rows = data.rows.map((row, rowIndex) =>
       row.map((cell, columnIndex) => {
         const selected = rangeBounds
-          ? rowIndex >= rangeBounds.top &&
-            rowIndex <= rangeBounds.bottom &&
-            columnIndex >= rangeBounds.left &&
-            columnIndex <= rangeBounds.right
-          : selectedRows.has(rowIndex) || selectedColumns.has(columnIndex);
+          ? selection.rows.includes(rowIndex) && selection.columns.includes(columnIndex)
+          : visibleRowIndexes.includes(rowIndex) && visibleColumnIndexes.includes(columnIndex) && (selectedRows.has(rowIndex) || selectedColumns.has(columnIndex));
         if (selected && cell !== "") changed = true;
         return selected ? "" : cell;
       }),
@@ -3332,11 +2736,8 @@ function App() {
   };
   const copySelection = async () => {
     if (!data || !rangeBounds || !navigator.clipboard) return;
-    const text = data.rows
-      .slice(rangeBounds.top, rangeBounds.bottom + 1)
-      .map((row) =>
-        row.slice(rangeBounds.left, rangeBounds.right + 1).join("\t"),
-      )
+    const text = selection.rows
+      .map((row) => selection.columns.map(column => data.rows[row][column]).join("\t"))
       .join("\n");
     try {
       await navigator.clipboard.writeText(text);
@@ -3365,11 +2766,11 @@ function App() {
       let changed = false;
       pastedRows.forEach((pastedRow, rowOffset) =>
         pastedRow.forEach((value, columnOffset) => {
-          const rowIndex = startRow + rowOffset;
-          const columnIndex = startColumn + columnOffset;
+          const rowIndex = visibleRowIndexes[visibleRowIndexes.indexOf(startRow) + rowOffset];
+          const columnIndex = visibleColumnIndexes[visibleColumnIndexes.indexOf(startColumn) + columnOffset];
           if (
-            rowIndex < rows.length &&
-            columnIndex < data.headers.length &&
+            rowIndex !== undefined && columnIndex !== undefined &&
+            rowIndex < rows.length && columnIndex < data.headers.length &&
             rows[rowIndex][columnIndex] !== value
           ) {
             rows[rowIndex][columnIndex] = value;
@@ -3443,7 +2844,7 @@ function App() {
         const start = Math.min(...previous);
         const end = Math.max(...previous, row);
         return new Set(
-          Array.from({ length: end - start + 1 }, (_, index) => start + index),
+          visibleRowIndexes.filter(index => index >= start && index <= end),
         );
       }
       if (event.metaKey || event.ctrlKey) {
@@ -3462,7 +2863,7 @@ function App() {
         const start = Math.min(...previous);
         const end = Math.max(...previous, column);
         return new Set(
-          Array.from({ length: end - start + 1 }, (_, index) => start + index),
+          visibleColumnIndexes.filter(index => index >= start && index <= end),
         );
       }
       if (event.metaKey || event.ctrlKey) {
@@ -3705,7 +3106,7 @@ function App() {
   };
 
   const createTagsExport = () =>
-    serializeTagsExport(fileName, delimiter, tags, annotations);
+    serializeTagsExport(fileName, delimiter, tags, annotations, layout);
   const baseFileName = (fileName || "data").replace(/\.(csv|tsv)$/i, "");
   const cleanCurrentArchive = () => {
     if (archiveSlot === null) return;
@@ -3760,13 +3161,7 @@ function App() {
     setShowExportMenu(false);
     if (exported)
       showNotice(choice === "both" ? "已导出配套 ZIP" : "已导出");
-    if (
-      exported &&
-      (choice === "csv" || choice === "both") &&
-      archiveSlot !== null &&
-      window.confirm("表格已导出，是否清理当前存档？")
-    )
-      cleanCurrentArchive();
+
   };
   const exportArchiveChoice = async (choice: ExportOption) => {
     const selected = Array.from(selectedArchiveSlots)
@@ -3807,6 +3202,7 @@ function App() {
                   slot.delimiter,
                   slot.tags,
                   slot.annotations,
+                  slot.layout,
                 ),
             choice === "csv" ? "text/plain;charset=utf-8" : "application/json",
             extension,
@@ -3831,6 +3227,7 @@ function App() {
   };
 
   const toggleEditorMode = useCallback(() => {
+    if (bridgeRef.current && !bridgeRef.current.owner) { showNotice("只有创建者可以修改表数据"); return; }
     setEditorMode((previous) => {
       const next = previous === "tagger" ? "edit" : "tagger";
       showNotice(next === "tagger" ? "标注模式" : "编辑模式");
@@ -3844,7 +3241,7 @@ function App() {
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
-      if (capturingShortcut) return;
+      if (capturingShortcut || document.querySelector("dialog[open]")) return;
       const commandKey = event.metaKey || event.ctrlKey;
       const target = event.target as HTMLElement;
       const isFormField = target?.matches(
@@ -3933,7 +3330,8 @@ function App() {
       }
       if (commandKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
-        handleOpen();
+        if (bridgeRef.current) bridgeRef.current.onBack();
+        else handleOpen();
         return;
       }
       if (event.key === "Escape") {
@@ -3941,6 +3339,7 @@ function App() {
         setShowExportMenu(false);
         setEditingCell(null);
         clearSelection();
+        setDatasetSelected(false);
         return;
       }
       if ((event.key === "Backspace" || event.key === "Delete") && data) {
@@ -4036,12 +3435,58 @@ function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleKeyDown]);
 
+  const selectionSignature = JSON.stringify({ rows: selectedRange ? selection.rows : visibleRowIndexes.filter(row => selectedRows.has(row)), columns: selectedRange ? selection.columns : visibleColumnIndexes.filter(column => selectedColumns.has(column)), visibleRows: visibleRowIndexes, visibleColumns: visibleColumnIndexes, scope: currentScope });
+  useEffect(() => {
+    bridgeRef.current?.onSelection(JSON.parse(selectionSignature));
+  }, [selectionSignature]);
+  useEffect(() => {
+    if (selectedRange || selectedRows.size || selectedColumns.size) setDatasetSelected(false);
+  }, [selectedRange, selectedRows, selectedColumns]);
+  const visibilitySignature = JSON.stringify([visibleRowIndexes, visibleColumnIndexes]);
+  useEffect(() => {
+    setSelectedRows(previous => [...previous].every(row => visibleRowIndexes.includes(row)) ? previous : new Set([...previous].filter(row => visibleRowIndexes.includes(row))));
+    setSelectedColumns(previous => [...previous].every(column => visibleColumnIndexes.includes(column)) ? previous : new Set([...previous].filter(column => visibleColumnIndexes.includes(column))));
+    if (selectedRange && !selection.rows.length) setSelectedRange(null);
+  }, [visibilitySignature]);
+  useEffect(() => {
+    const focus = projectEditor?.focusedSelection;
+    if (!focus || !data) return;
+    clearAllFilters();
+    setHiddenColumns(previous => focus.scope === "dataset"
+      ? new Set()
+      : new Set([...previous].filter(column => !focus.columns.includes(column))));
+    setSelectedRows(new Set(focus.scope === "row" ? focus.rows : []));
+    setSelectedColumns(new Set(focus.scope === "column" ? focus.columns : []));
+    setDatasetSelected(focus.scope === "dataset");
+    if (focus.scope === "cell" || focus.scope === "range") {
+      const range = {
+        startRow: focus.rows[0],
+        endRow: focus.rows[focus.rows.length - 1],
+        startCol: focus.columns[0],
+        endCol: focus.columns[focus.columns.length - 1],
+      };
+      referencedRange.current = { range, rows: new Set(focus.rows), columns: new Set(focus.columns) };
+      setSelectedRange(range);
+    } else {
+      setSelectedRange(null);
+    }
+  }, [projectEditor?.focusedSelection?.sequence]);
+  useEffect(() => {
+    const focus = projectEditor?.focusedSelection;
+    if (!focus) return;
+    const element = tableWrapRef.current;
+    const index = visibleRows.findIndex(row => row.index === focus.rows[0]);
+    const header = element?.querySelector<HTMLTableCellElement>(`th[data-column-index="${focus.columns[0]}"]`);
+    const indexWidth = element?.querySelector<HTMLTableCellElement>(".row-index-head")?.offsetWidth ?? 0;
+    element?.scrollTo({
+      top: index >= 0 ? rowMetrics.offsetBefore(index) : 0,
+      left: header ? Math.max(0, header.offsetLeft - indexWidth) : 0,
+      behavior: "instant",
+    });
+  }, [projectEditor?.focusedSelection?.sequence, visibilitySignature]);
+
   const isCellSelected = (row: number, column: number) =>
-    !!rangeBounds &&
-    row >= rangeBounds.top &&
-    row <= rangeBounds.bottom &&
-    column >= rangeBounds.left &&
-    column <= rangeBounds.right;
+    selectionRowSet.has(row) && selectionColumnSet.has(column);
 
   const filterValues = openColumnFilter
     ? columnUniqueValues[openColumnFilter] ?? []
@@ -4080,9 +3525,6 @@ function App() {
   const allVisibleValuesSelected =
     visibleFilterValues.length > 0 &&
     visibleFilterValues.every((value) => selectedFilterValues.has(value));
-  const visibleColumnIndexes = data
-    ? data.headers.map((_, index) => index).filter((index) => !hiddenColumns.has(index))
-    : [];
   const tableWidth =
     52 +
     150 +
@@ -4114,7 +3556,7 @@ function App() {
       : null;
 
   return (
-    <div className={`app-shell theme-${theme} mode-${editorMode}`}>
+    <div className={`app-shell ${projectEditor ? "" : `theme-${theme}`} mode-${editorMode} ${projectEditor ? "embedded-editor" : ""}`}>
       <input
         ref={fileInputRef}
         className="visually-hidden"
@@ -4137,7 +3579,7 @@ function App() {
         accept=".json,application/json"
         onChange={handleTagFileInput}
       />
-      <header className="topbar">
+      {!projectEditor && <header className="topbar">
         <div className="brand-lockup">
           <img className="brand-mark" src="/tagger-icon.svg" alt="" />
           <strong>Tagger</strong>
@@ -4266,7 +3708,7 @@ function App() {
             {theme === "light" ? "☾" : "☀"}
           </button>
         </div>
-      </header>
+      </header>}
 
       {archiveScreen ? (
         <main
@@ -4500,6 +3942,7 @@ function App() {
                 <button
                   className="mode-switch"
                   onClick={toggleEditorMode}
+                  disabled={projectEditor && !projectEditor.owner}
                   title="Shift + L 切换模式"
                 >
                   {editorMode === "tagger" ? "标注模式" : "编辑模式"}
@@ -4514,7 +3957,7 @@ function App() {
                   {isSaving ? "保存中…" : "保存"}
                   <kbd>⌘S</kbd>
                 </button>
-                {isDesktop() && (
+                {isDesktop() && !projectEditor && (
                   <button
                     className="small-button"
                     onClick={() => void saveWorkspaceAs()}
@@ -4711,6 +4154,7 @@ function App() {
                       return (
                       <th
                         key={header + column}
+                        data-column-index={column}
                         className={`${selectedColumns.has(column) ? "column-selected" : ""} ${columnFilters[header] || columnTagFilters[header] || hasColumnValueFilter(header) ? "filter-active" : ""}`}
                         style={{
                           width: `${columnWidths[column] ?? 180}px`,
@@ -4966,6 +4410,7 @@ function App() {
                   {virtualRows.rows.map(({ row, index }) => (
                     <tr
                       key={index}
+                      data-row-index={index}
                       className={selectedRows.has(index) ? "row-selected" : ""}
                       style={
                         {
@@ -4977,7 +4422,9 @@ function App() {
                         className="row-index"
                         onClick={(event) => selectRow(index, event)}
                       >
+                        {projectEditor?.rowStatuses[index] && <span className={`row-review-mark ${projectEditor.rowStatuses[index]}`} title={projectEditor.rowStatuses[index] === "done" ? "已复核" : "待确认"}>{projectEditor.rowStatuses[index] === "done" ? "✓" : "!"}</span>}
                         {String(index + 1).padStart(2, "0")}
+                        {projectEditor && <button className="row-reference-button" title={`引用第 ${index + 1} 行`} aria-label={`引用第 ${index + 1} 行`} onClick={event => { event.stopPropagation(); projectEditor.onReference(index); }}>↗</button>}
                         {editorMode === "edit" && (
                           <span
                             className="row-resize-handle"
@@ -5003,6 +4450,7 @@ function App() {
                         return (
                           <td
                             key={data.headers[column] + column}
+                            data-column-index={column}
                             className={`${selected ? "range-selected" : ""} ${single && selected ? "cell-selected" : ""} ${cellTags.length ? `cell-marked cell-mark-${markStyle}` : ""}`}
                             onMouseDown={(event) =>
                               startCellSelection(index, column, event)
@@ -5153,6 +4601,7 @@ function App() {
               <div>
                 <button
                   className="sidebar-icon"
+                  hidden={!!projectEditor}
                   onClick={() => tagFileInputRef.current?.click()}
                   title="导入标签"
                 >
@@ -5161,6 +4610,7 @@ function App() {
                 <button
                   className="sidebar-icon"
                   onClick={() => {
+                    if (projectEditor) { projectEditor.onEditBoard(); return; }
                     setTagDraft({
                       name: "",
                       definition: "",
@@ -5170,11 +4620,19 @@ function App() {
                     setCapturingShortcut(null);
                     setShowTagDialog(true);
                   }}
+                  hidden={projectEditor && !projectEditor.owner}
                   title="新建标签"
                 >
                   ＋
                 </button>
               </div>
+            </div>
+            {projectEditor?.instructions && <details className="project-instructions"><summary>项目标注指引</summary><p>{projectEditor.instructions}</p></details>}
+            <div className="annotation-quick-actions">
+              <button className={`small-button ${datasetSelected ? "active" : ""}`} onClick={() => { setSelectedRange(null); setSelectedRows(new Set()); setSelectedColumns(new Set()); setDatasetSelected(true); }}>标注整表</button>
+              {projectEditor && <button className="small-button" onClick={() => projectEditor.onNext()}>下一条待复核</button>}
+              {projectEditor && <button className="small-button" disabled={!selection.rows.length && !selectedRows.size} onClick={() => projectEditor.onDone(selection.rows[0] ?? [...selectedRows][0])}>完成此行</button>}
+              {projectEditor && <button className="small-button" disabled={!selection.rows.length && !selectedRows.size} onClick={() => projectEditor.onReview(selection.rows[0] ?? [...selectedRows][0])}>标记待确认</button>}
             </div>
             <div className="scope-box">
               <span className={`scope-dot scope-${currentScope}`} />
@@ -5186,7 +4644,7 @@ function App() {
                     ? `${selectedRows.size} 行`
                     : selectedColumns.size
                       ? `${selectedColumns.size} 列`
-                      : "未选择"}
+                      : datasetSelected ? "整张表" : ""}
               </span>
             </div>
             <div className="mark-style-control">
@@ -5226,24 +4684,28 @@ function App() {
                   <div className="tag-copy">
                     <strong>{tag.name}</strong>
                     <span title={tag.definition}>{tag.definition || "—"}</span>
+                    {projectEditor && (tag.include || tag.exclude || tag.examples) && <details onClick={event => event.stopPropagation()}><summary>判断依据与示例</summary>{tag.include && <p>适用：{tag.include}</p>}{tag.exclude && <p>不适用：{tag.exclude}</p>}{tag.examples && <p>示例：{tag.examples}</p>}</details>}
                   </div>
                   <span className="tag-count">{tagCount(tag.name)}</span>
                   <button
                     className={`shortcut-key ${capturingShortcut === tag.name ? "capturing" : ""}`}
                     onClick={(event) => {
                       event.stopPropagation();
+                      if (projectEditor) { projectEditor.onEditBoard(tag.id); return; }
                       setCapturingShortcut(tag.name);
                     }}
+                    disabled={projectEditor && !projectEditor.owner}
                     title="点击后按下新的快捷键"
                   >
                     {capturingShortcut === tag.name
                       ? "按键…"
-                      : displayShortcut(tag.shortcut || String(index + 1))}
+                      : (tag.shortcut ? displayShortcut(tag.shortcut) : "—")}
                   </button>
                   <button
                     className="tag-edit"
                     onClick={(event) => {
                       event.stopPropagation();
+                      if (projectEditor) { projectEditor.onEditBoard(tag.id); return; }
                       setTagDraft({ ...tag, originalName: tag.name });
                       setCapturingShortcut(null);
                       setShowTagDialog(true);
@@ -5257,7 +4719,9 @@ function App() {
             </div>
             <button
               className="secondary-button full-button"
+              hidden={projectEditor && !projectEditor.owner}
               onClick={() => {
+                if (projectEditor) { projectEditor.onEditBoard(); return; }
                 setTagDraft({
                   name: "",
                   definition: "",
@@ -5285,11 +4749,11 @@ function App() {
             <div className="sidebar-bottom">
               <button
                 className="primary-button full-button"
-                onClick={() => setShowExportMenu((previous) => !previous)}
+                onClick={() => projectEditor ? projectEditor.onExport() : setShowExportMenu((previous) => !previous)}
               >
                 导出
               </button>
-              <button className="link-button" onClick={downloadData}>
+              <button className="link-button" onClick={projectEditor ? projectEditor.onExport : downloadData}>
                 下载 {delimiter === "\t" ? "TSV" : "CSV"}
               </button>
             </div>

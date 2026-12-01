@@ -1,8 +1,13 @@
 export interface Tag {
+  id?: string;
   name: string;
   definition: string;
   color: string;
   shortcut: string;
+  include?: string;
+  exclude?: string;
+  examples?: string;
+  group?: string;
 }
 
 export interface Annotations {
