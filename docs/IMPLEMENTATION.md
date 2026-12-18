@@ -59,6 +59,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 2026-12-18：构建通过；30 项单元/服务测试、10 项端到端场景通过。补充桌面快捷构建入口后，3 项 Rust 测试再次通过，macOS ARM64 的 `.app` 和 `.dmg` 已实际构建；GitHub Actions 工作流通过 actionlint 检查。
 
+[跨平台构建记录](https://github.com/shiyilee11/Tagger/actions/runs/50262232039)：macOS DMG、Windows NSIS EXE、Linux DEB/AppImage 和网页版四个任务均成功。下载网页版产物后，仅执行生产依赖安装即可启动页面、静态资源和协作 API；本地快速调试构建与 DMG 校验也通过。工作流产物保留 14 天，可按构建指南重新生成。
+
 已覆盖：
 
 - CSV 引号、空记录、跨 512 KB 分块；ZIP Unicode 名称、同名不同目录文件及布局。
