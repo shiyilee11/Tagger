@@ -44,6 +44,7 @@ export interface EditorSelection {
 }
 export type EditorFocus = Pick<EditorSelection, "scope" | "rows" | "columns"> & {
   sequence: number;
+  reveal?: boolean;
 };
 export interface ProjectEditorBridge {
   tableId: string;
@@ -51,8 +52,11 @@ export interface ProjectEditorBridge {
   delimiter: string;
   state: WorkspaceSnapshot;
   owner: boolean;
+  canEdit: boolean;
+  temporary?: boolean;
   resetKey: number;
   instructions: string;
+  exclusiveGroups: string[];
   onChange: (state: WorkspaceSnapshot) => void;
   onSave: (state: WorkspaceSnapshot) => Promise<void>;
   onSelection: (selection: EditorSelection) => void;
@@ -62,7 +66,9 @@ export interface ProjectEditorBridge {
   onExport: () => void;
   onNext: () => void;
   onDone: (row: number) => void;
+  onDoneNext: (row: number) => void;
   onReview: (row: number) => void;
+  onGuide: () => void;
   rowStatuses: Record<number, string>;
   focusedSelection?: EditorFocus;
 }
@@ -251,10 +257,10 @@ export function editorOperations(
   let table = next.tables.find((table) => table.id === tableId)!;
   if (!table) throw new Error("当前表已经移除");
   const dataChanged =
-    JSON.stringify(snapshot.data.rows) !==
-      JSON.stringify(table.rows.map((row) => row.values)) ||
-    JSON.stringify(snapshot.data.headers) !==
-      JSON.stringify(table.columns.map((column) => column.name));
+    snapshot.data.headers.length !== table.columns.length ||
+    snapshot.data.headers.some((name, index) => name !== table.columns[index].name) ||
+    snapshot.data.rows.length !== table.rows.length ||
+    snapshot.data.rows.some((row, index) => !sameValues(row, table.rows[index].values));
   if (dataChanged) {
     append({
       id: newId("op"),
@@ -344,12 +350,31 @@ export function migrateArchive(slot: ArchiveSlot, ownerId: string) {
   };
 }
 
+function sameValues(left: string[], right: string[]) {
+  return left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
+}
+
+export function sameEditorData(left: WorkspaceSnapshot["data"], right: WorkspaceSnapshot["data"]) {
+  return left === right || (
+    sameValues(left.headers, right.headers) &&
+    left.rows.length === right.rows.length &&
+    left.rows.every((row, index) => sameValues(row, right.rows[index]))
+  );
+}
+
+export function sameEditorSnapshot(left: WorkspaceSnapshot, right?: WorkspaceSnapshot) {
+  return !!right && sameEditorData(left.data, right.data) &&
+    (["tags", "annotations", "layout", "filters"] as const).every(key =>
+      left[key] === right[key] || JSON.stringify(left[key]) === JSON.stringify(right[key]));
+}
+
 // Persistence and sync can acknowledge the same edit with canonical timestamps.
 // Empty annotation targets do not change what the user sees or can undo.
 export function sameEditorContent(
   left: WorkspaceSnapshot,
   right: WorkspaceSnapshot,
 ) {
+  if (!sameEditorData(left.data, right.data)) return false;
   const content = (snapshot: WorkspaceSnapshot) => {
     const annotations = snapshot.annotations;
     const targets: Array<[string, string[]]> = [];
@@ -364,7 +389,6 @@ export function sameEditorContent(
         if (labels.length) targets.push([`cell:${row}:${column}`, labels]);
     targets.sort(([a], [b]) => a.localeCompare(b));
     return JSON.stringify({
-      data: snapshot.data,
       tags: snapshot.tags,
       targets,
       layout: snapshot.layout,

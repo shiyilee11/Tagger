@@ -237,6 +237,13 @@ export class SharedStore {
     if (!result.changes)
       throw new ProjectError("invalid", "成员不存在或不能移除创建者");
   }
+  setMemberRole(projectId: string, memberId: string, role: "member" | "viewer") {
+    const result = this.db.prepare(
+      "UPDATE members SET role=? WHERE project_id=? AND id=? AND role!='owner' AND revoked=0",
+    ).run(role, projectId, memberId);
+    if (!result.changes)
+      throw new ProjectError("invalid", "成员不存在或不能修改所有者权限");
+  }
   cursor(projectId: string) {
     return (
       this.db

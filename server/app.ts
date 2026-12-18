@@ -133,7 +133,7 @@ export async function createServer(options: ServerOptions = {}) {
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>(
     "/api/projects/:id/changes",
     async (request) => {
-      actor(request.params.id, request.headers.authorization);
+      const member = actor(request.params.id, request.headers.authorization);
       const after = z.coerce
         .number()
         .int()
@@ -142,6 +142,7 @@ export async function createServer(options: ServerOptions = {}) {
       const changes = store.changes(request.params.id, after);
       return {
         changes,
+        member,
         more: changes.length === 500,
         cursor: changes[changes.length - 1]?.cursor ?? after,
       };
@@ -205,6 +206,15 @@ export async function createServer(options: ServerOptions = {}) {
       owner(request.params.id, request.headers.authorization);
       store.revokeMember(request.params.id, request.params.memberId);
       return { removed: true };
+    },
+  );
+  app.post<{ Params: { id: string; memberId: string } }>(
+    "/api/projects/:id/members/:memberId/permission",
+    async (request) => {
+      owner(request.params.id, request.headers.authorization);
+      const { role } = z.object({ role: z.enum(["member", "viewer"]) }).strict().parse(request.body);
+      store.setMemberRole(request.params.id, request.params.memberId, role);
+      return { updated: true };
     },
   );
   if (options.staticRoot && existsSync(options.staticRoot)) {

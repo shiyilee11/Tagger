@@ -1,3 +1,4 @@
+import { normalizeShortcut, shortcutFromEvent, displayShortcut, shortcutMatches } from "./shortcuts";
 import {
   ColumnValueFilterMode,
   WorkspaceFilters,
@@ -60,7 +61,7 @@ import type {
 } from "./types";
 import { parseDelimited, parseDelimitedFile as parseDelimitedFileOnMain } from "./csvParser";
 import { visibleSelection, moveVisible } from "./selection";
-import { sameEditorContent, type ProjectEditorBridge } from "./domain/editor";
+import { sameEditorContent, sameEditorData, sameEditorSnapshot, type ProjectEditorBridge } from "./domain/editor";
 import "./App.css";
 
 type Scope = "cell" | "range" | "row" | "column" | "dataset";
@@ -280,101 +281,6 @@ function toggleTag(list: string[], name: string, remove: boolean) {
       : [...list, name];
 }
 
-const shortcutAliases: Record<string, string> = {
-  command: "Cmd",
-  cmd: "Cmd",
-  meta: "Cmd",
-  control: "Ctrl",
-  ctrl: "Ctrl",
-  option: "Alt",
-  alt: "Alt",
-  shift: "Shift",
-  space: "Space",
-  enter: "Enter",
-  tab: "Tab",
-  backspace: "Backspace",
-  delete: "Delete",
-  escape: "Escape",
-  esc: "Escape",
-  arrowup: "Up",
-  arrowdown: "Down",
-  arrowleft: "Left",
-  arrowright: "Right",
-};
-const shortcutModifierOrder = ["Cmd", "Ctrl", "Alt", "Shift"];
-
-function keyName(key: string) {
-  if (key === " ") return "Space";
-  if (key.length === 1) return key.toUpperCase();
-  return shortcutAliases[key.toLowerCase()] ?? key;
-}
-
-function normalizeShortcut(shortcut: string) {
-  const parts = shortcut
-    .split("+")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => shortcutAliases[part.toLowerCase()] ?? keyName(part));
-  const modifiers = shortcutModifierOrder.filter((modifier) =>
-    parts.includes(modifier),
-  );
-  const key = parts.find((part) => !shortcutModifierOrder.includes(part));
-  return [...modifiers, ...(key ? [key] : [])].join("+");
-}
-
-function shortcutFromEvent(event: KeyboardEvent) {
-  if (["Meta", "Control", "Alt", "Shift"].includes(event.key)) return "";
-  const modifiers = [
-    event.metaKey ? "Cmd" : "",
-    event.ctrlKey ? "Ctrl" : "",
-    event.altKey ? "Alt" : "",
-    event.shiftKey ? "Shift" : "",
-  ].filter(Boolean);
-  return [...modifiers, keyName(event.key)].join("+");
-}
-
-function displayShortcut(shortcut: string) {
-  const labels: Record<string, string> = {
-    Cmd: "⌘",
-    Ctrl: "Ctrl",
-    Alt: "⌥",
-    Shift: "⇧",
-    Space: "Space",
-    Enter: "↵",
-    Tab: "Tab",
-    Backspace: "⌫",
-    Delete: "Del",
-    Up: "↑",
-    Down: "↓",
-    Left: "←",
-    Right: "→",
-    Escape: "Esc",
-  };
-  return normalizeShortcut(shortcut)
-    .split("+")
-    .map((part) => labels[part] ?? part)
-    .join("+");
-}
-
-function shortcutMatches(
-  event: KeyboardEvent,
-  shortcut: string,
-  allowShiftRemoval = false,
-) {
-  const current = normalizeShortcut(shortcutFromEvent(event));
-  const saved = normalizeShortcut(shortcut);
-  if (current === saved) return true;
-  if (
-    allowShiftRemoval &&
-    event.shiftKey &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.altKey
-  )
-    return normalizeShortcut(current.replace(/^Shift\+/, "")) === saved;
-  return false;
-}
-
 function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
   const bridgeRef = useRef(projectEditor);
   bridgeRef.current = projectEditor;
@@ -419,6 +325,17 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
   }>();
   const [globalValue, setGlobalValue] = useState("");
   const [datasetSelected, setDatasetSelected] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [tagQuery, setTagQuery] = useState("");
+  const reviewMenuRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const closeMenu = (event: PointerEvent) => {
+      const menu = reviewMenuRef.current;
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", closeMenu);
+    return () => document.removeEventListener("pointerdown", closeMenu);
+  }, []);
   const [hiddenColumns, setHiddenColumns] = useState<Set<number>>(new Set());
   const [showColumnVisibility, setShowColumnVisibility] = useState(false);
   const [showTableSettings, setShowTableSettings] = useState(false);
@@ -1379,32 +1296,34 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
           filters: cloneFilters(getCurrentFilters()),
         }
       : null;
-  const incomingSnapshotRef = useRef("");
-  const emittedSnapshotRef = useRef("");
+  const incomingSnapshotRef = useRef<{ state: WorkspaceSnapshot; resetKey: number }>();
+  const emittedSnapshotRef = useRef<WorkspaceSnapshot>();
   useEffect(() => {
     if (!projectEditor || !data) return;
-    const incoming = JSON.stringify(projectEditor.state);
-    const incomingKey = `${projectEditor.resetKey}:${incoming}`;
-    const local = currentSnapshot()!;
-    const serialized = JSON.stringify(local);
-    if (incomingSnapshotRef.current !== incomingKey) {
-      incomingSnapshotRef.current = incomingKey;
-      if (incoming !== emittedSnapshotRef.current && incoming !== serialized) {
-        const next = projectEditor.state;
-        setData(next.data); setTags(next.tags); setAnnotations(next.annotations); setLayout(next.layout);
-        setHiddenColumns(new Set(next.filters.hiddenColumns));
-        setColumnFilters(next.filters.columnFilters); setColumnValueSelections(next.filters.columnValueSelections);
-        setColumnValueFilterModes(next.filters.columnValueFilterModes); setColumnTagFilters(next.filters.columnTagFilters);
+    const next = projectEditor.state;
+    const local = { data, tags, annotations, layout, filters: getCurrentFilters() };
+    if (incomingSnapshotRef.current?.state !== next || incomingSnapshotRef.current?.resetKey !== projectEditor.resetKey) {
+      incomingSnapshotRef.current = { state: next, resetKey: projectEditor.resetKey };
+      if (!sameEditorSnapshot(next, emittedSnapshotRef.current) && !sameEditorSnapshot(next, local)) {
+        if (!sameEditorData(data, next.data)) setData(next.data);
+        if (JSON.stringify(tags) !== JSON.stringify(next.tags)) setTags(next.tags);
+        setAnnotations(next.annotations);
+        if (JSON.stringify(layout) !== JSON.stringify(next.layout)) setLayout(next.layout);
+        if (JSON.stringify(local.filters) !== JSON.stringify(next.filters)) {
+          setHiddenColumns(new Set(next.filters.hiddenColumns));
+          setColumnFilters(next.filters.columnFilters); setColumnValueSelections(next.filters.columnValueSelections);
+          setColumnValueFilterModes(next.filters.columnValueFilterModes); setColumnTagFilters(next.filters.columnTagFilters);
+        }
         if (!sameEditorContent(local, next)) {
           historyRef.current = []; futureRef.current = [];
           setEditingCell(null);
         }
-        emittedSnapshotRef.current = incoming;
+        emittedSnapshotRef.current = next;
         return;
       }
     }
-    if (serialized !== emittedSnapshotRef.current) {
-      emittedSnapshotRef.current = serialized;
+    if (!sameEditorSnapshot(local, emittedSnapshotRef.current)) {
+      emittedSnapshotRef.current = local;
       projectEditor.onChange(local);
     }
   }, [projectEditor?.state, projectEditor?.resetKey, data, tags, annotations, layout, hiddenColumns, columnFilters, columnValueSelections, columnValueFilterModes, columnTagFilters]);
@@ -1442,7 +1361,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
         try {
           await bridgeRef.current.onSave({ data: dataToSave, tags, annotations, layout, filters: getCurrentFilters() });
           setIsDirty(false);
-          showNotice("已保存到本机");
+          showNotice(bridgeRef.current.temporary ? "临时体验 · 退出即清除" : "已保存到本机");
           return true;
         } catch (error) { showNotice(`保存失败：${String(error)}`); return false; }
       }
@@ -1814,26 +1733,28 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
   );
   const hasColumnValueFilter = (header: string) =>
     Object.prototype.hasOwnProperty.call(columnValueSelections, header);
+  const filteredAnnotations = activeColumnTagFilters.length ? annotations : null;
   const visibleRows = useMemo(() => {
     if (!data) return [];
     const search = globalValue.trim().toLowerCase();
+    const valueFilters = activeColumnFilters.map(([header, value]) =>
+      [data.headers.indexOf(header), value.trim().toLowerCase()] as const);
+    const selectedValueFilters = activeColumnValueFilters.map(([header, values]) => ({
+      column: data.headers.indexOf(header), values: new Set(values), exclude: columnValueFilterModes[header] === "exclude",
+    }));
     return data.rows
       .map((row, index) => ({ row, index }))
       .filter(({ row, index }) => {
         const globalMatch =
           !search ||
           row.some((cell) => cell.toLowerCase().includes(search));
-        const valueMatch = activeColumnFilters.every(([header, value]) =>
-          row[data.headers.indexOf(header)]
-            ?.toLowerCase()
-            .includes(value.trim().toLowerCase()),
+        const valueMatch = valueFilters.every(([column, value]) =>
+          row[column]?.toLowerCase().includes(value),
         );
-        const selectedValueMatch = activeColumnValueFilters.every(
-          ([header, values]) => {
-            const value = row[data.headers.indexOf(header)] ?? "";
-            return columnValueFilterModes[header] === "exclude"
-              ? !values.includes(value)
-              : values.includes(value);
+        const selectedValueMatch = selectedValueFilters.every(
+          ({ column, values, exclude }) => {
+            const value = row[column] ?? "";
+            return exclude ? !values.has(value) : values.has(value);
           },
         );
         const tagMatch = activeColumnTagFilters.every(
@@ -1849,29 +1770,31 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     columnValueFilterModes,
     data,
     globalValue,
-    annotations,
+    filteredAnnotations,
   ]);
 
-  const visibleColumnIndexes = data
+  const visibleColumnIndexes = useMemo(() => data
     ? data.headers.map((_, index) => index).filter((index) => !hiddenColumns.has(index))
-    : [];
-  const rangeBounds = selectedRange
+    : [], [data, hiddenColumns]);
+  const rangeBounds = useMemo(() => selectedRange
     ? {
         top: Math.min(selectedRange.startRow, selectedRange.endRow),
         bottom: Math.max(selectedRange.startRow, selectedRange.endRow),
         left: Math.min(selectedRange.startCol, selectedRange.endCol),
         right: Math.max(selectedRange.startCol, selectedRange.endCol),
       }
-    : null;
-  const visibleRowIndexes = visibleRows.map(item => item.index);
+    : null, [selectedRange]);
+  const visibleRowIndexes = useMemo(() => visibleRows.map(item => item.index), [visibleRows]);
+  const visibleRowSet = useMemo(() => new Set(visibleRowIndexes), [visibleRowIndexes]);
+  const visibleColumnSet = useMemo(() => new Set(visibleColumnIndexes), [visibleColumnIndexes]);
   const exactReference = referencedRange.current?.range === selectedRange ? referencedRange.current : undefined;
-  const selection = visibleSelection(
+  const selection = useMemo(() => visibleSelection(
     selectedRange,
     exactReference ? visibleRowIndexes.filter(row => exactReference.rows.has(row)) : visibleRowIndexes,
     exactReference ? visibleColumnIndexes.filter(column => exactReference.columns.has(column)) : visibleColumnIndexes,
-  );
-  const selectionRowSet = new Set(selection.rows);
-  const selectionColumnSet = new Set(selection.columns);
+  ), [selectedRange, visibleRowIndexes, visibleColumnIndexes, exactReference]);
+  const selectionRowSet = useMemo(() => new Set(selection.rows), [selection.rows]);
+  const selectionColumnSet = useMemo(() => new Set(selection.columns), [selection.columns]);
   const rangeSize = selection.rows.length * selection.columns.length;
   const hasCellSelection =
     !!rangeBounds || selectedRows.size > 0 || selectedColumns.size > 0;
@@ -2013,6 +1936,48 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
       : selectedRows.size
         ? "row"
         : "dataset";
+  const editorSelection = useMemo(() => ({
+    rows: selectedRange ? selection.rows : [...selectedRows].filter(row => visibleRowSet.has(row)).sort((a, b) => a - b),
+    columns: selectedRange ? selection.columns : [...selectedColumns].filter(column => visibleColumnSet.has(column)).sort((a, b) => a - b),
+    visibleRows: visibleRowIndexes, visibleColumns: visibleColumnIndexes, scope: currentScope,
+  }), [selectedRange, selection, selectedRows, selectedColumns, visibleRowSet, visibleColumnSet, visibleRowIndexes, visibleColumnIndexes, currentScope]);
+  const activeRow = editorSelection.rows.length === 1 ? editorSelection.rows[0] : undefined;
+  const canAnnotate = datasetSelected || editorSelection.rows.length > 0 || editorSelection.columns.length > 0;
+  const selectedTagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    const count = (labels: string[]) => labels.forEach(name => counts.set(name, (counts.get(name) ?? 0) + 1));
+    let total = 0;
+    if (selectedRange && data) {
+      total = rangeSize;
+      const columns = new Set(selection.columns.map(column => data.headers[column]));
+      for (const [row, cells] of Object.entries(annotations.cells)) {
+        if (!selectionRowSet.has(Number(row.slice(4)))) continue;
+        for (const [column, labels] of Object.entries(cells)) if (columns.has(column)) count(labels);
+      }
+    } else if (currentScope === "row") {
+      total = editorSelection.rows.length;
+      editorSelection.rows.forEach(row => count(annotations.rows[`row-${row}`] ?? []));
+    } else if (currentScope === "column" && data) {
+      total = editorSelection.columns.length;
+      editorSelection.columns.forEach(column => count(annotations.columns[data.headers[column]] ?? []));
+    } else if (datasetSelected) {
+      total = 1;
+      count(annotations.dataset);
+    }
+    return { counts, total };
+  }, [annotations, currentScope, data, datasetSelected, editorSelection, rangeSize, selectedRange, selection.columns, selectionRowSet]);
+  const visibleTags = useMemo(() => {
+    const query = tagList.length > 8 ? tagQuery.trim().toLowerCase() : "";
+    return query ? tagList.filter(tag => `${tag.name} ${tag.definition} ${tag.group ?? ""}`.toLowerCase().includes(query)) : tagList;
+  }, [tagList, tagQuery]);
+  const tagGroups = useMemo(() => {
+    const groups = new Map<string, Tag[]>();
+    for (const tag of visibleTags) {
+      const group = tag.group?.trim() ?? "";
+      groups.set(group, [...(groups.get(group) ?? []), tag]);
+    }
+    return [...groups];
+  }, [visibleTags]);
   const scopeLabel = currentScope === "dataset" && !datasetSelected ? "未选择" : {
     cell: "单元格",
     range: "范围",
@@ -2137,19 +2102,28 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
 
   const applyTag = useCallback(
     async (tagName: string, remove = false) => {
-      if (!data) return;
+      if (!data || bridgeRef.current?.canEdit === false) return;
       if (currentScope === "dataset" && !datasetSelected) { showNotice("先选择行、列或单元格；整表标注请点击「标注整表」"); return; }
       const next = cloneAnnotations(annotations);
       const timestamp = new Date().toISOString();
+      const group = tags[tagName]?.group;
+      const peers = !remove && group && projectEditor?.exclusiveGroups.includes(group)
+        ? new Set(tagList.filter(tag => tag.group === group && tag.name !== tagName).map(tag => tag.name))
+        : undefined;
+      let changed = false;
       const updateTag = (
         list: string[],
         timestampMap: Record<string, string>,
       ) => {
         const wasPresent = list.includes(tagName);
-        const updated = toggleTag(list, tagName, remove);
+        const updated = toggleTag(peers ? list.filter(name => !peers.has(name)) : list, tagName, remove);
+        if (list.length !== updated.length || list.some((name, index) => name !== updated[index])) changed = true;
+        peers?.forEach(name => { delete timestampMap[name]; });
         if (remove) delete timestampMap[tagName];
-        else if (!wasPresent || !timestampMap[tagName])
+        else if (!wasPresent || !timestampMap[tagName]) {
           timestampMap[tagName] = timestamp;
+          changed = true;
+        }
         return updated;
       };
       const applyCell = (row: number, column: number) => {
@@ -2187,6 +2161,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
         });
       else
         next.dataset = updateTag(next.dataset, next.timestamps.dataset);
+      if (!changed) return;
       rememberChange();
       setAnnotations(next);
       setIsDirty(true);
@@ -2210,6 +2185,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
       selectedRows,
       showNotice,
       tags,
+      projectEditor?.exclusiveGroups,
       enqueueDesktopWrite,
     ],
   );
@@ -2476,35 +2452,37 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     }
   };
 
-  const tagCount = (name: string) => {
-    let count = annotations.dataset.includes(name) ? 1 : 0;
-    count += Object.values(annotations.rows).filter((list) =>
-      list.includes(name),
-    ).length;
-    count += Object.values(annotations.columns).filter((list) =>
-      list.includes(name),
-    ).length;
-    count += Object.values(annotations.cells)
-      .flatMap((cells) => Object.values(cells))
-      .filter((list) => list.includes(name)).length;
-    return count;
-  };
+  const tagCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const count = (labels: string[]) => labels.forEach(name => { counts[name] = (counts[name] ?? 0) + 1; });
+    count(annotations.dataset);
+    Object.values(annotations.rows).forEach(count);
+    Object.values(annotations.columns).forEach(count);
+    Object.values(annotations.cells).forEach(columns => Object.values(columns).forEach(count));
+    return counts;
+  }, [annotations]);
 
 
   useEffect(() => {
     const element = tableWrapRef.current;
     if (!element) return undefined;
-    const updateViewport = () =>
-      setTableViewport({ top: element.scrollTop, height: element.clientHeight });
+    let frame = 0;
+    const updateViewport = () => {
+      frame = 0;
+      const top = element.scrollTop, height = element.clientHeight;
+      setTableViewport(previous => previous.top === top && previous.height === height ? previous : { top, height });
+    };
+    const scheduleViewport = () => { if (!frame) frame = requestAnimationFrame(updateViewport); };
     updateViewport();
-    element.addEventListener("scroll", updateViewport, { passive: true });
+    element.addEventListener("scroll", scheduleViewport, { passive: true });
     const observer =
       typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(updateViewport)
+        ? new ResizeObserver(scheduleViewport)
         : null;
     observer?.observe(element);
     return () => {
-      element.removeEventListener("scroll", updateViewport);
+      element.removeEventListener("scroll", scheduleViewport);
+      cancelAnimationFrame(frame);
       observer?.disconnect();
     };
   }, [data, editorMode, tagPanelDock]);
@@ -2603,6 +2581,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
   }, [rowMetrics, tableViewport, visibleRows]);
 
   const startEdit = (row: number, column: number) => {
+    if (bridgeRef.current && !bridgeRef.current.owner) return;
     if (data && editorMode === "edit") {
       setEditingCell({ row, col: column });
       setEditingValue(data.rows[row][column]);
@@ -2637,6 +2616,26 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     const nextRow = moveVisible(row, rowDelta, visibleRowIndexes);
     const nextColumn = moveVisible(column, columnDelta, visibleColumnIndexes);
     if (nextRow === undefined || nextColumn === undefined) return;
+    const element = tableWrapRef.current;
+    if (element) {
+      const index = visibleRowIndexes.indexOf(nextRow);
+      const top = rowMetrics.offsetBefore(index), bottom = rowMetrics.offsetBefore(index + 1);
+      const height = element.clientHeight - (element.querySelector("thead")?.offsetHeight ?? 0);
+      if (top < element.scrollTop) element.scrollTop = top;
+      else if (bottom > element.scrollTop + height) element.scrollTop = bottom - height;
+      if (!selectedRows.size || columnDelta) {
+        const header = element.querySelector<HTMLTableCellElement>(`th[data-column-index="${nextColumn}"]`);
+        if (header) {
+          if (header.offsetLeft < element.scrollLeft) element.scrollLeft = header.offsetLeft;
+          else if (header.offsetLeft + header.offsetWidth > element.scrollLeft + element.clientWidth)
+            element.scrollLeft = header.offsetLeft + header.offsetWidth - element.clientWidth;
+        }
+      }
+    }
+    if (selectedRows.size && rowDelta && !columnDelta && !extend) {
+      setSelectedRows(new Set([nextRow]));
+      return;
+    }
     setSelectedRows(new Set());
     setSelectedColumns(new Set());
     setSelectedRange((previous) =>
@@ -2651,6 +2650,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     );
   };
   const clearSelectedAnnotations = async () => {
+    if (bridgeRef.current?.canEdit === false) return;
     if (
       !data ||
       editorMode !== "tagger" ||
@@ -2710,6 +2710,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
   };
 
   const clearSelectedCells = () => {
+    if (bridgeRef.current?.canEdit === false) return;
     if (editorMode === "tagger") {
       void clearSelectedAnnotations();
       return;
@@ -2747,6 +2748,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     }
   };
   const pasteSelection = async () => {
+    if (bridgeRef.current && !bridgeRef.current.owner) return;
     if (editorMode !== "edit" || !data || !navigator.clipboard) return;
     try {
       const text = await navigator.clipboard.readText();
@@ -2787,6 +2789,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     }
   };
   const undoWorkspace = () => {
+    if (bridgeRef.current?.canEdit === false) return;
     const previous = historyRef.current.pop();
     const current = currentSnapshot();
     if (!previous || !current) return;
@@ -2812,6 +2815,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     setIsDirty(true);
   };
   const redoWorkspace = () => {
+    if (bridgeRef.current?.canEdit === false) return;
     const next = futureRef.current.pop();
     const current = currentSnapshot();
     if (!next || !current) return;
@@ -3242,6 +3246,12 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
       if (capturingShortcut || document.querySelector("dialog[open]")) return;
+      if (event.key === "Escape" && reviewMenuRef.current?.open) {
+        event.preventDefault();
+        reviewMenuRef.current.open = false;
+        reviewMenuRef.current.querySelector("summary")?.focus();
+        return;
+      }
       const commandKey = event.metaKey || event.ctrlKey;
       const target = event.target as HTMLElement;
       const isFormField = target?.matches(
@@ -3288,6 +3298,11 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
         return;
       }
       if (isFormField) return;
+      if (commandKey && event.key === "Enter" && editorMode === "tagger" && bridgeRef.current) {
+        event.preventDefault();
+        if (!event.repeat && activeRow !== undefined && bridgeRef.current.canEdit) bridgeRef.current.onDoneNext(activeRow);
+        return;
+      }
       if (event.shiftKey && event.key.toLowerCase() === "l" && data) {
         event.preventDefault();
         toggleEditorMode();
@@ -3367,7 +3382,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
         moveSelection(0, 1, event.shiftKey);
         return;
       }
-      if (event.key === "Tab" && selectedRange) {
+      if (event.key === "Tab" && selectedRange && !target.closest("button, summary, a")) {
         event.preventDefault();
         moveSelection(0, event.shiftKey ? -1 : 1);
         return;
@@ -3384,7 +3399,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
       }
       if (event.key.toLowerCase() === "t" && editorMode === "tagger") {
         event.preventDefault();
-        document.querySelector<HTMLElement>("[data-tag-list]")?.focus();
+        document.querySelector<HTMLElement>("[data-tag-list] .tag-toggle:not(:disabled)")?.focus();
         return;
       }
       if (editorMode !== "tagger") return;
@@ -3395,15 +3410,13 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
         event.preventDefault();
         const remove =
           event.shiftKey &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.altKey &&
-          !normalizeShortcut(tag.shortcut).startsWith("Shift+");
+          !normalizeShortcut(tag.shortcut).split("+").includes("Shift");
         void applyTag(tag.name, remove);
       }
     },
     [
       applyTag,
+      activeRow,
       archiveDeleteTarget,
       capturingShortcut,
       clearSelectedCells,
@@ -3435,26 +3448,26 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleKeyDown]);
 
-  const selectionSignature = JSON.stringify({ rows: selectedRange ? selection.rows : visibleRowIndexes.filter(row => selectedRows.has(row)), columns: selectedRange ? selection.columns : visibleColumnIndexes.filter(column => selectedColumns.has(column)), visibleRows: visibleRowIndexes, visibleColumns: visibleColumnIndexes, scope: currentScope });
   useEffect(() => {
-    bridgeRef.current?.onSelection(JSON.parse(selectionSignature));
-  }, [selectionSignature]);
+    bridgeRef.current?.onSelection(editorSelection);
+  }, [editorSelection]);
   useEffect(() => {
     if (selectedRange || selectedRows.size || selectedColumns.size) setDatasetSelected(false);
   }, [selectedRange, selectedRows, selectedColumns]);
-  const visibilitySignature = JSON.stringify([visibleRowIndexes, visibleColumnIndexes]);
   useEffect(() => {
-    setSelectedRows(previous => [...previous].every(row => visibleRowIndexes.includes(row)) ? previous : new Set([...previous].filter(row => visibleRowIndexes.includes(row))));
-    setSelectedColumns(previous => [...previous].every(column => visibleColumnIndexes.includes(column)) ? previous : new Set([...previous].filter(column => visibleColumnIndexes.includes(column))));
+    setSelectedRows(previous => [...previous].every(row => visibleRowSet.has(row)) ? previous : new Set([...previous].filter(row => visibleRowSet.has(row))));
+    setSelectedColumns(previous => [...previous].every(column => visibleColumnSet.has(column)) ? previous : new Set([...previous].filter(column => visibleColumnSet.has(column))));
     if (selectedRange && !selection.rows.length) setSelectedRange(null);
-  }, [visibilitySignature]);
+  }, [visibleRowSet, visibleColumnSet]);
   useEffect(() => {
     const focus = projectEditor?.focusedSelection;
     if (!focus || !data) return;
-    clearAllFilters();
-    setHiddenColumns(previous => focus.scope === "dataset"
-      ? new Set()
-      : new Set([...previous].filter(column => !focus.columns.includes(column))));
+    if (focus.reveal) {
+      clearAllFilters();
+      setHiddenColumns(previous => focus.scope === "dataset"
+        ? new Set()
+        : new Set([...previous].filter(column => !focus.columns.includes(column))));
+    }
     setSelectedRows(new Set(focus.scope === "row" ? focus.rows : []));
     setSelectedColumns(new Set(focus.scope === "column" ? focus.columns : []));
     setDatasetSelected(focus.scope === "dataset");
@@ -3471,19 +3484,22 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
       setSelectedRange(null);
     }
   }, [projectEditor?.focusedSelection?.sequence]);
+  const scrolledFocus = useRef<number>();
   useEffect(() => {
     const focus = projectEditor?.focusedSelection;
-    if (!focus) return;
+    if (!focus || scrolledFocus.current === focus.sequence) return;
     const element = tableWrapRef.current;
     const index = visibleRows.findIndex(row => row.index === focus.rows[0]);
     const header = element?.querySelector<HTMLTableCellElement>(`th[data-column-index="${focus.columns[0]}"]`);
+    if ((focus.rows.length && index < 0) || (focus.columns.length && !header)) return;
     const indexWidth = element?.querySelector<HTMLTableCellElement>(".row-index-head")?.offsetWidth ?? 0;
     element?.scrollTo({
       top: index >= 0 ? rowMetrics.offsetBefore(index) : 0,
       left: header ? Math.max(0, header.offsetLeft - indexWidth) : 0,
       behavior: "instant",
     });
-  }, [projectEditor?.focusedSelection?.sequence, visibilitySignature]);
+    scrolledFocus.current = focus.sequence;
+  }, [projectEditor?.focusedSelection?.sequence, visibleRowIndexes, visibleColumnIndexes]);
 
   const isCellSelected = (row: number, column: number) =>
     selectionRowSet.has(row) && selectionColumnSet.has(column);
@@ -3527,7 +3543,6 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     visibleFilterValues.every((value) => selectedFilterValues.has(value));
   const tableWidth =
     52 +
-    150 +
     visibleColumnIndexes.reduce(
       (total, column) => total + (columnWidths[column] ?? 180),
       0,
@@ -3973,7 +3988,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                     ref={searchInputRef}
                     value={globalValue}
                     onChange={(event) => setGlobalValue(event.target.value)}
-                    placeholder="筛选"
+                    placeholder="筛选表格内容"
                     aria-label="全局筛选"
                   />
                   <kbd>⌘K</kbd>
@@ -4047,6 +4062,26 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                           重置选区
                         </button>
                       </div>
+                      <div className="mark-style-control">
+                        <span>标注显示</span>
+                        <div className="mark-style-segmented" role="group" aria-label="标注显示方式">
+                          <button
+                            className={markStyle === "fill" ? "active" : ""}
+                            onClick={() => setMarkStyle("fill")}
+                            title="使用填充色显示标签"
+                          >
+                            填充
+                          </button>
+                          <button
+                            className={markStyle === "dot" ? "active" : ""}
+                            onClick={() => setMarkStyle("dot")}
+                            title="使用圆点显示标签"
+                          >
+                            <span className="mark-style-dot" />
+                            圆点
+                          </button>
+                        </div>
+                      </div>
                       <label className="table-setting">
                         <span>字号</span>
                         <output>
@@ -4111,9 +4146,9 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                     </div>
                   )}
                 </div>
-                <button className="small-button" onClick={clearAllFilters}>
+                {(globalValue || activeColumnFilters.length > 0 || activeColumnValueFilters.length > 0 || activeColumnTagFilters.length > 0) && <button className="small-button" onClick={clearAllFilters}>
                   清除筛选
-                </button>
+                </button>}
               </div>
             </div>
             <div
@@ -4144,7 +4179,6 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                       style={{ width: `${columnWidths[index] ?? 180}px` }}
                     />
                   ))}
-                  <col className="tags-col-width" />
                 </colgroup>
                 <thead>
                   <tr>
@@ -4398,13 +4432,12 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                       </th>
                       );
                     })}
-                    <th className="tags-head">标签</th>
                   </tr>
                 </thead>
                 <tbody>
                   {virtualRows.top > 0 && (
                     <tr className="virtual-spacer" aria-hidden="true">
-                      <td colSpan={visibleColumnIndexes.length + 2} style={{ height: `${virtualRows.top}px` }} />
+                      <td colSpan={visibleColumnIndexes.length + 1} style={{ height: `${virtualRows.top}px` }} />
                     </tr>
                   )}
                   {virtualRows.rows.map(({ row, index }) => (
@@ -4424,7 +4457,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                       >
                         {projectEditor?.rowStatuses[index] && <span className={`row-review-mark ${projectEditor.rowStatuses[index]}`} title={projectEditor.rowStatuses[index] === "done" ? "已复核" : "待确认"}>{projectEditor.rowStatuses[index] === "done" ? "✓" : "!"}</span>}
                         {String(index + 1).padStart(2, "0")}
-                        {projectEditor && <button className="row-reference-button" title={`引用第 ${index + 1} 行`} aria-label={`引用第 ${index + 1} 行`} onClick={event => { event.stopPropagation(); projectEditor.onReference(index); }}>↗</button>}
+                        {projectEditor?.canEdit && <button className="row-reference-button" title={`引用第 ${index + 1} 行`} aria-label={`引用第 ${index + 1} 行`} onClick={event => { event.stopPropagation(); projectEditor.onReference(index); }}>↗</button>}
                         {editorMode === "edit" && (
                           <span
                             className="row-resize-handle"
@@ -4520,26 +4553,12 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                           </td>
                         );
                       })}
-                      <td className="row-tags">
-                        {getRowTags(index).map((tag) => (
-                          <span
-                            key={tag}
-                            className="tag-chip"
-                            style={
-                              {
-                                "--tag-color": tags[tag]?.color,
-                              } as React.CSSProperties
-                            }
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                      </td>
+
                     </tr>
                   ))}
                   {virtualRows.bottom > 0 && (
                     <tr className="virtual-spacer" aria-hidden="true">
-                      <td colSpan={visibleColumnIndexes.length + 2} style={{ height: `${virtualRows.bottom}px` }} />
+                      <td colSpan={visibleColumnIndexes.length + 1} style={{ height: `${virtualRows.bottom}px` }} />
                     </tr>
                   )}
                 </tbody>
@@ -4627,13 +4646,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                 </button>
               </div>
             </div>
-            {projectEditor?.instructions && <details className="project-instructions"><summary>项目标注指引</summary><p>{projectEditor.instructions}</p></details>}
-            <div className="annotation-quick-actions">
-              <button className={`small-button ${datasetSelected ? "active" : ""}`} onClick={() => { setSelectedRange(null); setSelectedRows(new Set()); setSelectedColumns(new Set()); setDatasetSelected(true); }}>标注整表</button>
-              {projectEditor && <button className="small-button" onClick={() => projectEditor.onNext()}>下一条待复核</button>}
-              {projectEditor && <button className="small-button" disabled={!selection.rows.length && !selectedRows.size} onClick={() => projectEditor.onDone(selection.rows[0] ?? [...selectedRows][0])}>完成此行</button>}
-              {projectEditor && <button className="small-button" disabled={!selection.rows.length && !selectedRows.size} onClick={() => projectEditor.onReview(selection.rows[0] ?? [...selectedRows][0])}>标记待确认</button>}
-            </div>
+            {projectEditor && <section className="project-instructions" aria-label="项目标注指引"><h3>项目标注指引</h3>{projectEditor.instructions ? <p>{projectEditor.instructions}</p> : projectEditor.owner ? <button className="link-button" onClick={() => projectEditor.onEditBoard()}>填写项目指引</button> : <p>尚未填写</p>}</section>}
             <div className="scope-box">
               <span className={`scope-dot scope-${currentScope}`} />
               <strong>{scopeLabel}</strong>
@@ -4647,46 +4660,65 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                       : datasetSelected ? "整张表" : ""}
               </span>
             </div>
-            <div className="mark-style-control">
-              <span>标注显示</span>
-              <div className="mark-style-segmented" role="group" aria-label="标注显示方式">
+            <div className="annotation-quick-actions">
+              {projectEditor && <>
                 <button
-                  className={markStyle === "fill" ? "active" : ""}
-                  onClick={() => setMarkStyle("fill")}
-                  title="使用填充色显示标签"
-                >
-                  填充
-                </button>
-                <button
-                  className={markStyle === "dot" ? "active" : ""}
-                  onClick={() => setMarkStyle("dot")}
-                  title="使用圆点显示标签"
-                >
-                  <span className="mark-style-dot" />
-                  圆点
-                </button>
-              </div>
+                  className="small-button review-next"
+                  disabled={activeRow === undefined || !projectEditor.canEdit}
+                  title="完成当前行并跳到下一条待复核（⌘/Ctrl+Enter）"
+                  aria-keyshortcuts="Control+Enter Meta+Enter"
+                  onClick={() => activeRow !== undefined && projectEditor.onDoneNext(activeRow)}
+                >完成并下一条</button>
+                <button className="small-button" onClick={() => projectEditor.onNext()} title="保留当前标注，跳到下一条待复核" aria-label="下一条待复核">下一条</button>
+              </>}
+              <details ref={reviewMenuRef} className="review-menu" onClick={event => {
+                if (event.target instanceof Element && event.target.closest("button")) event.currentTarget.open = false;
+              }}>
+                <summary aria-label="更多标注操作" title="更多标注操作">···</summary>
+                <div className="review-menu-items">
+                  {projectEditor && <>
+                    <button className="small-button" disabled={activeRow === undefined || !projectEditor.canEdit} onClick={() => activeRow !== undefined && projectEditor.onDone(activeRow)}>完成此行</button>
+                    <button className="small-button" disabled={activeRow === undefined || !projectEditor.canEdit} onClick={() => activeRow !== undefined && projectEditor.onReview(activeRow)}>标记待确认</button>
+                  </>}
+                  <button className={`small-button ${datasetSelected ? "active" : ""}`} onClick={() => { setSelectedRange(null); setSelectedRows(new Set()); setSelectedColumns(new Set()); setDatasetSelected(true); }}>标注整表</button>
+                </div>
+              </details>
             </div>
+            {tagList.length > 8 && <input className="tag-search" aria-label="查找标签" placeholder="查找标签" value={tagQuery} onChange={event => setTagQuery(event.target.value)} />}
             <div className="tag-list" data-tag-list tabIndex={-1}>
-              {tagList.map((tag, index) => (
+              {tagGroups.map(([group, groupTags]) => (
+                <section key={group} className="tag-group">
+                  {group && <button className="tag-group-heading" aria-expanded={!collapsedGroups.has(group) || !!tagQuery.trim()} onClick={() => setCollapsedGroups(previous => {
+                    const next = new Set(previous);
+                    if (next.has(group)) next.delete(group); else next.add(group);
+                    return next;
+                  })}><span aria-hidden="true">{collapsedGroups.has(group) && !tagQuery.trim() ? "▸" : "▾"}</span><strong>{group}</strong><small>{groupTags.length}</small></button>}
+                  {(!group || !collapsedGroups.has(group) || !!tagQuery.trim()) && groupTags.map((tag) => {
+                const count = selectedTagCounts.counts.get(tag.name) ?? 0;
+                const selected = selectedTagCounts.total > 0 && count === selectedTagCounts.total;
+                const partial = count > 0 && !selected;
+                return (
                 <div
                   key={tag.name}
-                  className="tag-row"
-                  onClick={() => {
-                    if (editorMode === "tagger") void applyTag(tag.name);
-                  }}
-                  aria-disabled={editorMode !== "tagger"}
+                  className={`tag-row ${selected ? "is-selected" : partial ? "is-mixed" : ""}`}
                 >
-                  <span
-                    className="tag-swatch"
-                    style={{ backgroundColor: tag.color }}
-                  />
-                  <div className="tag-copy">
-                    <strong>{tag.name}</strong>
-                    <span title={tag.definition}>{tag.definition || "—"}</span>
-                    {projectEditor && (tag.include || tag.exclude || tag.examples) && <details onClick={event => event.stopPropagation()}><summary>判断依据与示例</summary>{tag.include && <p>适用：{tag.include}</p>}{tag.exclude && <p>不适用：{tag.exclude}</p>}{tag.examples && <p>示例：{tag.examples}</p>}</details>}
-                  </div>
-                  <span className="tag-count">{tagCount(tag.name)}</span>
+                  <button
+                    type="button"
+                    className="tag-toggle"
+                    aria-label={`标签：${tag.name}`}
+                    aria-pressed={partial ? "mixed" : selected}
+                    disabled={!canAnnotate || editorMode !== "tagger" || projectEditor?.canEdit === false}
+                    title={projectEditor?.canEdit === false ? "只读成员" : !canAnnotate ? "先选择要标注的内容" : selected ? "点击移除此标签" : partial ? "部分内容已有此标签，点击补齐" : "点击添加此标签"}
+                    onClick={event => void applyTag(tag.name, event.shiftKey || selected)}
+                  >
+                    <span className="tag-swatch" style={{ backgroundColor: tag.color }} />
+                    <span className="tag-copy">
+                      <strong>{tag.name}</strong>
+                      {tag.definition && <span title={tag.definition}>{tag.definition}</span>}
+                    </span>
+                    <span className="tag-selection-mark" aria-hidden="true">{selected ? "✓" : partial ? "−" : ""}</span>
+                  </button>
+                  <span className="tag-count">{tagCounts[tag.name] ?? 0}</span>
                   <button
                     className={`shortcut-key ${capturingShortcut === tag.name ? "capturing" : ""}`}
                     onClick={(event) => {
@@ -4695,7 +4727,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                       setCapturingShortcut(tag.name);
                     }}
                     disabled={projectEditor && !projectEditor.owner}
-                    title="点击后按下新的快捷键"
+                    title={projectEditor ? "在标注台修改快捷键" : "点击后按下新的快捷键"}
                   >
                     {capturingShortcut === tag.name
                       ? "按键…"
@@ -4714,12 +4746,16 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                   >
                     ···
                   </button>
+                  {projectEditor && (tag.include || tag.exclude || tag.examples) && <details className="tag-details"><summary>标签说明</summary>{tag.include && <p>适用：{tag.include}</p>}{tag.exclude && <p>不适用：{tag.exclude}</p>}{tag.examples && <p>示例：{tag.examples}</p>}</details>}
                 </div>
+              ); })}
+                </section>
               ))}
+              {tagList.length > 0 && !visibleTags.length && <p className="tag-search-empty">没有匹配的标签</p>}
             </div>
             <button
               className="secondary-button full-button"
-              hidden={projectEditor && !projectEditor.owner}
+              hidden={!!projectEditor && (!projectEditor.owner || tagList.length > 0)}
               onClick={() => {
                 if (projectEditor) { projectEditor.onEditBoard(); return; }
                 setTagDraft({
@@ -4735,8 +4771,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
               ＋ 新建标签
             </button>
             <div className="shortcut-help">
-              <span>数字键或已设快捷键标注</span>
-              <span>Shift + 快捷键移除</span>
+              {projectEditor ? <button className="link-button" onClick={projectEditor.onGuide}>标注帮助与快捷键</button> : <><span>数字键或已设快捷键标注</span><span>Shift + 快捷键移除</span></>}
             </div>
             <details className="tag-template">
               <summary>标签样例 JSON</summary>
@@ -4746,7 +4781,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                 复制样例 JSON
               </button>
             </details>
-            <div className="sidebar-bottom">
+            {!projectEditor && <div className="sidebar-bottom">
               <button
                 className="primary-button full-button"
                 onClick={() => projectEditor ? projectEditor.onExport() : setShowExportMenu((previous) => !previous)}
@@ -4756,7 +4791,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
               <button className="link-button" onClick={projectEditor ? projectEditor.onExport : downloadData}>
                 下载 {delimiter === "\t" ? "TSV" : "CSV"}
               </button>
-            </div>
+            </div>}
             {tagPanelDock === "floating" && (
               <span className="panel-resize-corner" aria-hidden="true">⌟</span>
             )}

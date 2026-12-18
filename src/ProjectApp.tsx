@@ -13,6 +13,7 @@ import {
   type DataTable,
   type Operation,
   type ContentReference,
+  type Message,
 } from "./domain/project";
 import {
   editorOperations,
@@ -59,6 +60,7 @@ import { BoardDialog } from "./components/BoardDialog";
 import { ExportDialog } from "./components/ExportDialog";
 import { ShareDialog } from "./components/ShareDialog";
 import { ConflictComparison } from "./components/ConflictComparison";
+import { TableActions } from "./components/TableActions";
 import { Discussion } from "./components/Discussion";
 import { GuideDialog } from "./components/GuideDialog";
 import "./ProjectApp.css";
@@ -101,9 +103,15 @@ type Panel =
   | null;
 type DeleteTarget =
   | { kind: "project"; projectId: string; name: string; shared: boolean }
-  | { kind: "table"; projectId: string; table: DataTable };
+  | { kind: "table"; projectId: string; table: DataTable }
+  | { kind: "message"; projectId: string; message: Message };
 
 export default function ProjectApp() {
+  const [entered, setEntered] = useState(false);
+  const [demoLocal, setDemoLocal] = useState<LocalProject>();
+  const demoRef = useRef<LocalProject>();
+  const [exportTableId, setExportTableId] = useState<string>();
+  const [boardLabelId, setBoardLabelId] = useState<string>();
   const [records, setRecords] = useState<LocalProject[]>([]);
   const recordsRef = useRef(records);
   const [profile, setProfile] = useState({ id: "", name: "项目创建者" });
@@ -138,15 +146,37 @@ export default function ProjectApp() {
     localStorage.getItem("tagger-theme") ?? "light",
   );
   const [railOpen, setRailOpen] = useState(false);
+  const [guidePage, setGuidePage] = useState("快速开始");
   const importInput = useRef<HTMLInputElement>(null);
   const tableInput = useRef<HTMLInputElement>(null);
   const cancelDeleteButton = useRef<HTMLButtonElement>(null);
-  const current = records.find((record) => record.id === activeId);
+  const current = demoLocal?.id === activeId ? demoLocal : records.find((record) => record.id === activeId);
+  const isDemo = !!current && current.id === demoLocal?.id;
   const table = current?.project.tables.find((table) => table.id === tableId);
+  const tableView = table && current?.views[table.id];
+  const recordIndexes = useMemo(() => new Map(table?.rows.map((row, index) => [row.id, index]) ?? []), [table]);
+  const rowStatuses = useMemo(() => {
+    const statuses: Record<number, string> = {};
+    for (const annotation of Object.values(current?.project.annotations ?? {})) {
+      if (annotation.target.tableId !== table?.id || annotation.target.scope !== "row") continue;
+      const index = recordIndexes.get(annotation.target.recordId!);
+      if (index !== undefined && annotation.status !== "unreviewed") statuses[index] = annotation.status;
+    }
+    return statuses;
+  }, [current?.project.annotations, table, recordIndexes]);
+  const completedRows = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const annotation of Object.values(current?.project.annotations ?? {})) {
+      if (annotation.target.scope === "row" && annotation.status === "done")
+        counts[annotation.target.tableId] = (counts[annotation.target.tableId] ?? 0) + 1;
+    }
+    return counts;
+  }, [current?.project.annotations]);
   const owner =
     !current?.connection || current.connection.member.role === "owner";
+  const canEdit = current?.connection?.member.role !== "viewer";
   const getLocal = (id = activeRef.current) => {
-    const value = recordsRef.current.find((record) => record.id === id);
+    const value = demoRef.current?.id === id ? demoRef.current : recordsRef.current.find((record) => record.id === id);
     if (!value) throw new Error("项目不存在");
     return value;
   };
@@ -154,6 +184,11 @@ export default function ProjectApp() {
     setError(reason instanceof Error ? reason.message : String(reason));
 
   function putLocal(local: LocalProject): Promise<void> {
+    if (local.id === demoRef.current?.id) {
+      demoRef.current = local;
+      setDemoLocal(local);
+      return Promise.resolve();
+    }
     const next = recordsRef.current.some((record) => record.id === local.id)
       ? recordsRef.current.map((record) =>
           record.id === local.id ? local : record,
@@ -193,7 +228,28 @@ export default function ProjectApp() {
     void putLocal(next).catch(() => {});
     return next;
   }
+  function leaveProject() {
+    setActiveId(undefined);
+    setEntered(true);
+    setDemoLocal(undefined);
+    demoRef.current = undefined;
+    setPanel(null);
+    setError("");
+  }
+  function openExport(id?: string) {
+    setExportTableId(id);
+    setPanel("export");
+  }
+  function openBoard(labelId?: string) {
+    setBoardLabelId(labelId);
+    setPanel("board");
+  }
   function openProject(local: LocalProject) {
+    setEntered(true);
+    if (demoRef.current?.id !== local.id) {
+      demoRef.current = undefined;
+      setDemoLocal(undefined);
+    }
     setActiveId(local.id);
     setTableId(local.project.tables[0]?.id);
     setSelection(undefined);
@@ -226,6 +282,10 @@ export default function ProjectApp() {
         const next = recordsRef.current.filter((record) => record.id !== local.id);
         recordsRef.current = next;
         setRecords(next);
+      } else if (deleteTarget.kind === "message") {
+        const message = deleteTarget.message;
+        const next = applyLocalOperations(local, [{ ...opFields(), kind: "message-delete", messageId: message.id, baseVersion: message.version, baseRevision: message.revisionId }], profileRef.current.name);
+        await putLocal(next);
       } else {
         const item = deleteTarget.table;
         const next = applyLocalOperations(
@@ -410,9 +470,9 @@ export default function ProjectApp() {
   const snapshot = useMemo(
     () =>
       current && table
-        ? editorSnapshot(current.project, table, current.views[table.id])
+        ? editorSnapshot(current.project, table, tableView)
         : undefined,
-    [current?.project, table, current?.views],
+    [current?.project.board, current?.project.annotations, table, tableView],
   );
   function addReference(reference: ContentReference) {
     const key = (item: ContentReference) => {
@@ -448,9 +508,9 @@ export default function ProjectApp() {
     }
     setTableId(table.id);
     if (table.id !== tableId) setSelection(undefined);
-    setFocusedSelection({ ...target, tableId: table.id, sequence: Date.now() });
+    setFocusedSelection({ ...target, tableId: table.id, sequence: Date.now(), reveal: true });
   }
-  function nextRow() {
+  function nextRow(afterRow = selection?.rows[0] ?? -1) {
     const local = getLocal();
     const activeTable = local.project.tables.find(
       (table) => table.id === tableId,
@@ -458,10 +518,9 @@ export default function ProjectApp() {
     if (!activeTable) return;
     const candidates =
       selection?.visibleRows ?? activeTable.rows.map((_, index) => index);
-    const selected = selection?.rows[0] ?? -1;
     const order = [
-      ...candidates.filter((index) => index > selected),
-      ...candidates.filter((index) => index <= selected),
+      ...candidates.filter((index) => index > afterRow),
+      ...candidates.filter((index) => index <= afterRow),
     ];
     const index = order.find(
       (index) =>
@@ -478,6 +537,18 @@ export default function ProjectApp() {
       return;
     }
     setFocusedSelection({ tableId: activeTable.id, scope: "row", rows: [index], columns: [], sequence: Date.now() });
+  }
+  function reviewRow(row: number, status: "done" | "review", advance = false) {
+    try {
+      const local = getLocal();
+      const activeTable = local.project.tables.find(item => item.id === tableId);
+      if (!activeTable?.rows[row]) return;
+      const target = { tableId: activeTable.id, recordId: activeTable.rows[row].id, scope: "row" as const };
+      commit([annotationOperation(local.project, target, local.project.annotations[targetKey(target)]?.labelIds ?? [], status)]);
+      if (advance) nextRow(row);
+    } catch (error) {
+      report(error);
+    }
   }
   async function importTables(files: File[]) {
     if (!files.length) return;
@@ -677,9 +748,10 @@ export default function ProjectApp() {
       ),
     ];
     const local = newLocalProject(project);
-    await putLocal(local);
+    demoRef.current = local;
+    setDemoLocal(local);
     openProject(local);
-    setNotice("已创建示例项目");
+    setNotice("");
   }
   const unread =
     current?.project.messages.filter(
@@ -732,8 +804,8 @@ export default function ProjectApp() {
         <button
           className="project-brand"
           onClick={() => {
-            setActiveId(undefined);
-            setPanel(null);
+            if (current) leaveProject();
+            else { setEntered(false); setPanel(null); }
           }}
           aria-label="返回项目首页"
         >
@@ -747,12 +819,12 @@ export default function ProjectApp() {
             <span
               className={`mode-badge ${current.connection ? "shared" : ""}`}
             >
-              {current.connection ? "协作项目" : "本地项目"}
+              {isDemo ? "临时示范" : current.connection ? canEdit ? "协作项目" : "只读成员" : "本地项目"}
             </span>
           </div>
         )}
         <nav className="project-top-actions">
-          <button className="p-button subtle" onClick={() => setPanel("guide")}>
+          <button className="p-button subtle" onClick={() => { setGuidePage("快速开始"); setPanel("guide"); }}>
             指南
           </button>
           <button
@@ -774,6 +846,15 @@ export default function ProjectApp() {
       )}
       {!ready ? (
         <main className="p-empty">正在读取本地项目…</main>
+      ) : !current && !entered ? (
+        <main className="project-welcome">
+          <img src="/tagger-icon.svg" alt="Tagger" />
+          <h1>Tagger</h1>
+          <div>
+            <button className="p-button primary" onClick={() => setEntered(true)}>进入标注</button>
+            <button className="p-button" onClick={() => void run(demo)}>示范项目</button>
+          </div>
+        </main>
       ) : !current ? (
         <main className="project-home">
           <div className="home-toolbar">
@@ -883,7 +964,7 @@ export default function ProjectApp() {
               />
             </label>
             <button className="p-text" onClick={() => void run(demo)}>
-              示例项目
+              示范项目
             </button>
           </footer>
         </main>
@@ -899,7 +980,7 @@ export default function ProjectApp() {
                 ☰
               </button>
               <span className="status-dot" />
-              <span>{saving[current.id] ?? "已保存到本机"}</span>
+              <span>{isDemo ? "临时体验 · 退出即清除" : saving[current.id] ?? "已保存到本机"}</span>
               {current.connection && (
                 <button
                   className="sync-button"
@@ -922,7 +1003,7 @@ export default function ProjectApp() {
               )}
             </div>
             <div className="command-actions">
-              <button className="p-button" onClick={() => setPanel("board")}>
+              <button className="p-button" onClick={() => openBoard()}>
                 标注台
               </button>
               <button
@@ -931,15 +1012,15 @@ export default function ProjectApp() {
               >
                 讨论{unread ? ` · ${unread}` : ""}
               </button>
-              <button className="p-button" onClick={() => setPanel("export")}>
-                导出
+              <button className="p-button" onClick={() => openExport()}>
+                导出项目
               </button>
-              <button
-                className="p-button primary"
+              {!isDemo && <button
+                className="p-button"
                 onClick={() => setPanel("share")}
               >
                 {current.connection ? "共享与成员" : "分享协作"}
-              </button>
+              </button>}
             </div>
           </div>
           <div className="project-workspace">
@@ -953,14 +1034,7 @@ export default function ProjectApp() {
               </div>
               <nav>
                 {current.project.tables.map((item) => {
-                  const done = Object.values(
-                    current.project.annotations,
-                  ).filter(
-                    (annotation) =>
-                      annotation.target.tableId === item.id &&
-                      annotation.target.scope === "row" &&
-                      annotation.status === "done",
-                  ).length;
+                  const done = completedRows[item.id] ?? 0;
                   return (
                     <div className="project-table-item" key={item.id}>
                       <button
@@ -979,16 +1053,7 @@ export default function ProjectApp() {
                           </small>
                         </span>
                       </button>
-                      {owner && (
-                        <button
-                          className="project-delete"
-                          aria-label={`删除表格：${item.name}`}
-                          title="删除表格"
-                          onClick={() => requestTableDelete(item)}
-                        >
-                          ×
-                        </button>
-                      )}
+                      <TableActions name={item.name} onExport={() => openExport(item.id)} onDelete={owner ? () => requestTableDelete(item) : undefined} />
                     </div>
                   );
                 })}
@@ -1009,7 +1074,7 @@ export default function ProjectApp() {
                 <small>
                   {owner
                     ? "创建者"
-                    : `协作成员 · ${current.connection?.member.name}`}
+                    : `${canEdit ? "可编辑" : "只读"} · ${current.connection?.member.name}`}
                 </small>
                 {owner && (
                   <button
@@ -1026,6 +1091,7 @@ export default function ProjectApp() {
                 <button
                   className="p-text"
                   onClick={() => importInput.current?.click()}
+                  disabled={!canEdit}
                 >
                   导入备份 / 标注结果
                 </button>
@@ -1044,45 +1110,13 @@ export default function ProjectApp() {
                       delimiter: table.delimiter,
                       state: snapshot,
                       owner,
+                      canEdit,
+                      temporary: isDemo,
                       resetKey,
                       instructions: current.project.board.instructions,
-                      rowStatuses: Object.fromEntries(
-                        table.rows
-                          .map((row, index) => [
-                            index,
-                            current.project.annotations[
-                              targetKey({
-                                tableId: table.id,
-                                recordId: row.id,
-                                scope: "row",
-                              })
-                            ]?.status,
-                          ])
-                          .filter(
-                            ([, status]) => status && status !== "unreviewed",
-                          ),
-                      ),
-                      onReview: (row) => {
-                        try {
-                          const local = getLocal();
-                          const target = {
-                            tableId: table.id,
-                            recordId: table.rows[row].id,
-                            scope: "row" as const,
-                          };
-                          commit([
-                            annotationOperation(
-                              local.project,
-                              target,
-                              local.project.annotations[targetKey(target)]
-                                ?.labelIds ?? [],
-                              "review",
-                            ),
-                          ]);
-                        } catch (error) {
-                          report(error);
-                        }
-                      },
+                      exclusiveGroups: current.project.board.exclusiveGroups,
+                      rowStatuses,
+                      onReview: (row) => reviewRow(row, "review"),
                       onChange: (state) => {
                         try {
                           updateEditor(state, current.id, table.id);
@@ -1103,31 +1137,13 @@ export default function ProjectApp() {
                           report(error);
                         }
                       },
-                      onEditBoard: () => setPanel("board"),
-                      onBack: () => setActiveId(undefined),
-                      onExport: () => setPanel("export"),
+                      onEditBoard: openBoard,
+                      onBack: leaveProject,
+                      onExport: () => openExport(table.id),
                       onNext: nextRow,
-                      onDone: (row) => {
-                        try {
-                          const local = getLocal();
-                          const target = {
-                            tableId: table.id,
-                            recordId: table.rows[row].id,
-                            scope: "row" as const,
-                          };
-                          commit([
-                            annotationOperation(
-                              local.project,
-                              target,
-                              local.project.annotations[targetKey(target)]
-                                ?.labelIds ?? [],
-                              "done",
-                            ),
-                          ]);
-                        } catch (error) {
-                          report(error);
-                        }
-                      },
+                      onDone: (row) => reviewRow(row, "done"),
+                      onDoneNext: (row) => reviewRow(row, "done", true),
+                      onGuide: () => { setGuidePage("标注与复核"); setPanel("guide"); },
                       focusedSelection:
                         focusedSelection?.tableId === table.id
                           ? focusedSelection
@@ -1137,6 +1153,7 @@ export default function ProjectApp() {
                 </Suspense>
               ) : (
                 <div className="workspace-empty">
+                  {current.project.board.instructions && <section className="project-instructions"><h3>项目标注指引</h3><p>{current.project.board.instructions}</p></section>}
                   <p>暂无表格</p>
                   {owner && (
                     <div>
@@ -1149,7 +1166,7 @@ export default function ProjectApp() {
                       </button>
                       <button
                         className="p-button"
-                        onClick={() => setPanel("board")}
+                        onClick={() => openBoard()}
                       >
                         配置标注台
                       </button>
@@ -1161,6 +1178,8 @@ export default function ProjectApp() {
             {discussion && (
               <Discussion
                 project={current.project}
+                canEdit={canEdit}
+                onDelete={owner ? message => setDeleteTarget({ kind: "message", projectId: current.id, message }) : undefined}
                 references={references}
                 onReferences={setReferences}
                 canQuoteSelection={!!table && !!selection && (selection.rows.length > 0 || selection.columns.length > 0)}
@@ -1297,14 +1316,14 @@ export default function ProjectApp() {
       )}
       {deleteTarget && (
         <Modal
-          title={deleteTarget.kind === "table" ? "删除表格" : deleteTarget.shared ? "删除本机副本" : "删除项目"}
+          title={deleteTarget.kind === "message" ? "删除讨论" : deleteTarget.kind === "table" ? "删除表格" : deleteTarget.shared ? "删除本机副本" : "删除项目"}
           onClose={() => { if (!deleting) setDeleteTarget(undefined); }}
         >
           <p className="delete-question">
-            确定删除「{deleteTarget.kind === "table" ? deleteTarget.table.name : deleteTarget.name}」吗？
+            {deleteTarget.kind === "message" ? "确定删除这条讨论吗？" : `确定删除「${deleteTarget.kind === "table" ? deleteTarget.table.name : deleteTarget.name}」吗？`}
           </p>
           <p className="delete-detail">
-            {deleteTarget.kind === "table"
+            {deleteTarget.kind === "message" ? "删除后所有成员都将看不到这条消息，后续回复保留。" : deleteTarget.kind === "table"
               ? "该表及其标注将被删除，讨论引用保留。"
               : deleteTarget.shared
                 ? "仅删除本机副本，共享项目仍会保留。"
@@ -1399,6 +1418,7 @@ export default function ProjectApp() {
         <BoardDialog
           board={current.project.board}
           owner={owner}
+          initialLabelId={boardLabelId}
           onClose={() => setPanel(null)}
           onSave={(board) => {
             commit([
@@ -1417,12 +1437,12 @@ export default function ProjectApp() {
       {panel === "export" && current && (
         <ExportDialog
           local={current}
-          tableId={tableId}
-          selection={selection}
+          tableId={exportTableId}
+          selection={exportTableId === tableId ? selection : undefined}
           onClose={() => setPanel(null)}
         />
       )}
-      {panel === "share" && current && (
+      {panel === "share" && current && !isDemo && (
         <ShareDialog
           local={current}
           name={profile.name}
@@ -1432,6 +1452,7 @@ export default function ProjectApp() {
       )}
       {panel === "guide" && (
         <GuideDialog
+          initialPage={guidePage}
           onClose={() => setPanel(null)}
           onDemo={() => void run(demo)}
         />
@@ -1486,6 +1507,7 @@ export default function ProjectApp() {
                     </button>
                     <button
                       className="p-button primary"
+                      disabled={!canEdit}
                       onClick={() =>
                         void run(async () => {
                           await putLocal(

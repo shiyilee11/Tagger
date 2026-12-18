@@ -99,7 +99,7 @@ export function ShareDialog({
           <div className="p-export-preview">
             <strong>{local.project.name}</strong>
             <p>
-              {connection.member.name} · {owner ? "项目创建者" : "协作成员"}
+              {connection.member.name} · {owner ? "项目所有者" : connection.member.role === "viewer" ? "只读成员" : "可编辑成员"}
             </p>
             <small>{connection.url}</small>
           </div>
@@ -163,6 +163,7 @@ export function ShareDialog({
             </label>
           )}
           <h3>项目成员</h3>
+          {owner && <p className="member-permission-note">可编辑：标注和讨论；只读：查看和导出。标注台、表数据和讨论删除由所有者管理。</p>}
           <div className="member-list">
             {members.map((member) => (
               <div key={member.id}>
@@ -173,15 +174,27 @@ export function ShareDialog({
                       ? "创建者"
                       : member.revoked
                         ? "已移除"
-                        : "成员"}
+                        : member.role === "viewer" ? "只读" : "可编辑"}
                   </small>
                 </span>
                 {owner && member.role !== "owner" && !member.revoked && (
+                  <div className="member-actions">
+                  <select aria-label={`${member.name}的权限`} value={member.role} disabled={busy} onChange={event => {
+                    const role = event.target.value;
+                    void request(async () => {
+                      await api(connection.url, `/api/projects/${local.id}/members/${member.id}/permission`, connection.token, { role });
+                      await loadMembers();
+                    });
+                  }}>
+                    <option value="member">可编辑</option>
+                    <option value="viewer">只读</option>
+                  </select>
                   <button
                     className="p-button danger"
                     disabled={busy}
                     onClick={() =>
                       void request(async () => {
+                        if (!confirm(`确定移除成员「${member.name}」吗？`)) return;
                         await api(
                           connection.url,
                           `/api/projects/${local.id}/members/${member.id}`,
@@ -195,6 +208,7 @@ export function ShareDialog({
                   >
                     移除
                   </button>
+                  </div>
                 )}
               </div>
             ))}

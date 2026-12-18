@@ -86,7 +86,7 @@ export function ConflictComparison({
         </div>
       </div>
     );
-  if (operation.kind === "message" || operation.kind === "message-edit")
+  if (operation.kind === "message" || operation.kind === "message-edit" || operation.kind === "message-delete")
     return (
       <div className="p-columns">
         <div>
@@ -94,7 +94,7 @@ export function ConflictComparison({
           <p>
             {operation.kind === "message"
               ? operation.message.body
-              : operation.body}
+              : operation.kind === "message-delete" ? "删除这条讨论" : operation.body}
           </p>
         </div>
         <div>

@@ -258,8 +258,14 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .scope-column { background: #14a77a; }
 .scope-dataset { background: #e2a227; }
 .tag-list { margin-top: 11px; outline: 0; }
-.tag-row { min-height: 49px; display: flex; align-items: center; gap: 7px; padding: 5px 3px; border-bottom: 1px solid var(--line-soft); cursor: pointer; }
+.tag-row { min-height: 49px; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: start; gap: 7px; padding: 5px 3px; border-bottom: 1px solid var(--line-soft); }
 .tag-row:hover { background: var(--surface-muted); }
+.tag-row.is-selected { background: var(--blue-soft); }
+.tag-toggle { display: flex; align-items: flex-start; gap: 8px; width: 100%; min-width: 0; padding: 0; background: transparent; color: var(--text); text-align: left; border: 0; }
+.tag-toggle:disabled { cursor: default; opacity: .65; }
+.tag-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 3px; }
+.tag-selection-mark { min-width: 12px; color: var(--blue); font-size: 12px; }
+.tag-details { grid-column: 1 / -1; margin-left: 14px; }
 .tag-swatch { width: 7px; height: 22px; flex: 0 0 7px; border-radius: 3px; }
 .tag-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .tag-copy strong { overflow: hidden; color: var(--text); font-size: 12px; font-weight: 600; text-overflow: ellipsis; }

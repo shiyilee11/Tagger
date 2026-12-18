@@ -1,8 +1,10 @@
-import { useState } from "react";
-import { resolveReference, type Project, type ContentReference } from "../domain/project";
+import { useEffect, useState } from "react";
+import { resolveReference, type Project, type Message, type ContentReference } from "../domain/project";
 
 export function Discussion({
   project,
+  canEdit,
+  onDelete,
   references,
   onReferences,
   canQuoteSelection,
@@ -13,6 +15,8 @@ export function Discussion({
   onClose,
 }: {
   project: Project;
+  canEdit: boolean;
+  onDelete?: (message: Message) => void;
   references: ContentReference[];
   onReferences: (references: ContentReference[]) => void;
   canQuoteSelection: boolean;
@@ -25,6 +29,9 @@ export function Discussion({
   const [body, setBody] = useState("");
   const [replyTo, setReplyTo] = useState<string>();
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (replyTo && !project.messages.some(message => message.id === replyTo)) setReplyTo(undefined);
+  }, [project.messages, replyTo]);
   const referenceButton = (reference: ContentReference, index: number) => {
     const table = project.tables.find(
       (table) => table.id === reference.tableId,
@@ -83,18 +90,19 @@ export function Discussion({
               <blockquote>
                 {project.messages
                   .find((item) => item.id === message.replyTo)
-                  ?.body.slice(0, 100)}
+                  ?.body.slice(0, 100) ?? "原消息已删除"}
               </blockquote>
             )}
             {message.references.map(referenceButton)}
             <p>{message.body}</p>
-            <button className="p-text" onClick={() => setReplyTo(message.id)}>
-              回复
-            </button>
+            <div className="discussion-message-actions">
+              {canEdit && <button className="p-text" onClick={() => setReplyTo(message.id)}>回复</button>}
+              {onDelete && <button className="p-text danger" aria-label={`删除讨论：${message.body.slice(0, 30)}`} onClick={() => onDelete(message)}>删除</button>}
+            </div>
           </article>
         ))}
       </div>
-      <form
+      {canEdit ? <form
         className="discussion-composer"
         onSubmit={(event) => {
           event.preventDefault();
@@ -173,7 +181,7 @@ export function Discussion({
             {error}
           </p>
         )}
-      </form>
+      </form> : <p className="discussion-readonly">只读 · 可查看讨论和定位引用</p>}
     </aside>
   );
 }

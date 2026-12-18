@@ -25,7 +25,7 @@ export function ExportDialog({
   onClose: () => void;
 }) {
   const table = local.project.tables.find((table) => table.id === tableId);
-  const [format, setFormat] = useState("project");
+  const [format, setFormat] = useState(tableId ? "bundle" : "project");
   const [scope, setScope] = useState("all");
   const [safe, setSafe] = useState(false);
   const [error, setError] = useState("");
@@ -122,14 +122,15 @@ export function ExportDialog({
     }
   };
   return (
-    <Modal title="导出" onClose={onClose}>
+    <Modal title={table ? "导出表格" : "导出项目"} onClose={onClose}>
+      <p className="export-target">{table?.name ?? local.project.name}</p>
       <label className="p-field">
         导出内容
         <select
           value={format}
           onChange={(event) => setFormat(event.target.value)}
         >
-          <option value="project">项目 ZIP</option>
+          {!table && <option value="project">项目 ZIP</option>}
           {table && (
             <>
               <option value="bundle">
@@ -140,7 +141,7 @@ export function ExportDialog({
               <option value="jsonl">JSONL</option>
             </>
           )}
-          {local.forkSource && (
+          {!table && local.forkSource && (
             <option value="results">离线结果</option>
           )}
         </select>
@@ -154,8 +155,8 @@ export function ExportDialog({
               onChange={(event) => setScope(event.target.value)}
             >
               <option value="all">整表</option>
-              <option value="visible">筛选结果与可见列</option>
-              <option value="selected">当前选区</option>
+              <option value="visible" disabled={!selection}>筛选结果与可见列</option>
+              <option value="selected" disabled={!selection?.rows.length && !selection?.columns.length}>当前选区</option>
             </select>
           </label>
           <div className="p-export-preview">
@@ -193,8 +194,13 @@ export function ExportDialog({
             {local.project.tables.length} 张表 ·{" "}
             {local.project.board.labels.length} 个标签
           </strong>
+          <p>包含全部表格、标注与时间戳、标签定义、项目指引、讨论和布局。</p>
         </div>
       )}
+      {format === "tags" && table && <p className="export-note">导出「{table.name}」整表的标注、时间戳和标签定义，不含原始数据与讨论。</p>}
+      {format === "bundle" && <p className="export-note">包含此范围的数据、标注、时间戳和行号映射，不含项目讨论。</p>}
+      {format === "data" && <p className="export-note">仅包含原始表格内容。</p>}
+      {format === "jsonl" && <p className="export-note">每行包含表格内容、标注及来源。</p>}
       {error && (
         <p className="p-error" role="alert">
           {error}

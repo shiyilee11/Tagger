@@ -554,6 +554,15 @@
   flex-shrink: 0;
   white-space: nowrap;
 }
+.embedded-editor .save-button {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.embedded-editor .save-button kbd {
+  color: var(--muted);
+  background: var(--surface-muted);
+}
 .embedded-editor .search-box {
   min-width: 100px;
   width: 155px;
@@ -594,16 +603,16 @@
 .embedded-editor .tag-swatch {
   margin-top: 4px;
 }
-.embedded-editor .tag-copy details {
+.embedded-editor .tag-details {
   font-size: 10px;
-  margin-top: 6px;
+  margin-top: 0;
   color: var(--muted);
 }
-.embedded-editor .tag-copy details summary {
+.embedded-editor .tag-details summary {
   color: var(--blue);
   cursor: pointer;
 }
-.embedded-editor .tag-copy details p {
+.embedded-editor .tag-details p {
   white-space: pre-wrap;
   line-height: 1.7;
 }
@@ -628,9 +637,11 @@
   font-size: 11px;
   color: var(--muted);
 }
-.project-instructions summary {
+.project-instructions h3 {
   color: var(--text);
-  cursor: pointer;
+  font-size: 11px;
+  margin: 0 0 8px;
+  font-weight: 600;
 }
 .project-instructions p {
   line-height: 1.8;
@@ -640,13 +651,31 @@
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  margin-bottom: 13px;
+  margin: 8px 0 12px;
 }
 .annotation-quick-actions .small-button {
   padding: 5px 7px;
   height: auto;
   font-size: 10px;
 }
+.annotation-quick-actions .review-next {
+  flex: 1;
+  color: #fff;
+  background: var(--blue);
+  border-color: var(--blue);
+  font-size: 11px;
+}
+.review-menu { position: relative; }
+.review-menu summary { list-style: none; cursor: pointer; border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font-size: 14px; }
+.review-menu summary::-webkit-details-marker { display: none; }
+.review-menu-items { position: absolute; right: 0; top: calc(100% + 5px); z-index: 50; display: grid; gap: 4px; min-width: 135px; padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px #0002; }
+.review-menu-items .small-button { text-align: left; border: 0; padding: 8px; }
+.review-menu-items .small-button:hover { background: var(--surface-muted); }
+.tag-search { width: 100%; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--text); padding: 7px 9px; font-size: 12px; }
+.tag-search-empty { color: var(--muted); font-size: 12px; padding: 10px 0; }
+.table-settings-menu .mark-style-control { margin: 6px 0 12px; }
+.embedded-editor .shortcut-help { margin-top: 10px; padding-top: 10px; }
+.embedded-editor .shortcut-help .link-button { text-align: left; font-size: 11px; }
 .row-reference-button {
   color: var(--blue);
   background: none;
@@ -983,8 +1012,8 @@
 .guide-tabs {
   display: flex;
   border-bottom: 1px solid var(--line);
-  gap: 15px;
-  margin: 4px 0 28px;
+  gap: 12px;
+  margin: 4px 0 18px;
   flex-wrap: wrap;
 }
 .guide-tabs button {
@@ -1000,8 +1029,8 @@
 }
 .guide-steps section {
   display: flex;
-  gap: 23px;
-  margin: 24px 0;
+  gap: 16px;
+  margin: 20px 0;
 }
 .guide-steps section > span {
   color: var(--blue);
@@ -1021,6 +1050,16 @@
   color: var(--muted);
   font-size: 13px;
 }
+.guide-search { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--text); font-size: 13px; }
+.guide-results section { padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
+.guide-results h3 { margin: 0 0 6px; font-size: 13px; }
+.guide-results h3 small { color: var(--muted); font-size: 10px; font-weight: normal; margin-left: 8px; }
+.guide-results p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.guide-shortcuts { width: 100%; border-collapse: collapse; font-size: 12px; }
+.guide-shortcuts caption { text-align: left; font-weight: 600; margin-bottom: 10px; }
+.guide-shortcuts th, .guide-shortcuts td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); text-align: left; line-height: 1.6; }
+.guide-shortcuts th { width: 34%; font-weight: 500; }
+.guide-shortcuts td { color: var(--muted); }
 .conflict-item {
   padding-bottom: 20px;
   border-bottom: 1px solid var(--line);
@@ -1219,3 +1258,45 @@
   color: var(--muted);
   font-size: 11px;
 }
+
+.project-welcome { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 40px 20px 90px; }
+.project-welcome > img { width: 132px; height: 132px; }
+.project-welcome h1 { margin: 0 0 8px; font-size: 34px; font-weight: 650; letter-spacing: -1.2px; }
+.project-welcome > div { display: flex; gap: 12px; }
+.project-welcome .p-button { min-height: 42px; padding: 10px 24px; font-size: 14px; }
+.table-actions { position: absolute; top: 8px; right: 5px; }
+.table-actions[open] { z-index: 20; }
+.table-actions summary { list-style: none; cursor: pointer; width: 26px; height: 26px; border-radius: 5px; display: grid; place-items: center; color: var(--muted); font-size: 19px; }
+.table-actions summary::-webkit-details-marker { display: none; }
+.table-actions summary:hover, .table-actions[open] summary { background: var(--surface-muted); color: var(--text); }
+.table-action-items { position: absolute; right: 0; top: 30px; width: 136px; padding: 5px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px #0002; }
+.table-action-items button { display: block; width: 100%; border-radius: 4px; padding: 9px 10px; text-align: left; background: transparent; color: var(--text); font-size: 12px; }
+.table-action-items button:hover { background: var(--surface-muted); }
+.table-action-items .danger, .p-text.danger { color: #c44840; }
+.tag-group + .tag-group { margin-top: 10px; }
+.tag-group-heading { display: flex; align-items: center; gap: 7px; width: 100%; padding: 8px 5px; color: var(--text); background: transparent; border-bottom: 1px solid var(--line-soft); font-size: 11px; text-align: left; }
+.tag-group-heading strong { flex: 1; overflow-wrap: anywhere; font-weight: 600; }
+.tag-group-heading small { color: var(--muted); font-weight: normal; }
+.tag-group-heading:hover { background: var(--surface-muted); }
+.embedded-editor .tag-copy > span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.embedded-editor .project-instructions { border-bottom: 1px solid var(--line-soft); padding-bottom: 12px; }
+.project-instructions p { margin: 0; overflow-wrap: anywhere; }
+.board-label-item { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.board-label-item > input { flex-shrink: 0; accent-color: var(--blue); }
+.board-label-item button { flex: 1; min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
+.board-label-item button > span { width: 100%; padding-left: 15px; color: var(--muted); }
+.board-label-item button > span:empty { display: none; }
+.board-label-item small { font-size: 10px; }
+.board-group-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 12px 0; font-size: 12px; }
+.board-group-actions input, .member-actions select { min-width: 0; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface); padding: 8px; font-size: 12px; }
+.board-group-actions input { flex: 1; min-width: 140px; }
+.label-options { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin: 14px 0 20px; color: var(--muted); font-size: 11px; }
+.label-color { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.label-color input { width: 26px; height: 26px; padding: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+.member-list .member-actions { display: flex; gap: 8px; }
+.member-permission-note, .export-note { color: var(--muted); font-size: 12px; line-height: 1.8; }
+.export-target { font-size: 13px; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.discussion-message-actions { display: flex; gap: 16px; margin-top: 6px; }
+.discussion-readonly { border-top: 1px solid var(--line-soft); margin: 0; padding: 16px; color: var(--muted); font-size: 11px; }
+.project-shell.theme-dark .p-button.danger, .project-shell.theme-dark .p-text.danger, .project-shell.theme-dark .table-action-items .danger { color: #ff9088; }
+.project-shell.theme-dark .mode-badge.shared, .project-shell.theme-dark .p-text, .project-shell.theme-dark .board-labels button.active { color: #8fb9ff; }

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export type Scope = "row" | "cell" | "column" | "dataset";
-export type Role = "owner" | "member";
+export type Role = "owner" | "member" | "viewer";
 export type ReviewStatus = "unreviewed" | "done" | "review";
 export interface Label {
   id: string;
@@ -135,6 +135,7 @@ export type Operation = OperationBase &
         };
       }
     | { kind: "message-edit"; messageId: string; body: string }
+    | { kind: "message-delete"; messageId: string }
     | { kind: "project"; name: string; description: string }
   );
 
@@ -354,6 +355,13 @@ export const operationSchema = z.discriminatedUnion("kind", [
   z
     .object({
       ...operationBase,
+      kind: z.literal("message-delete"),
+      messageId: idSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...operationBase,
       kind: z.literal("project"),
       name: z.string().trim().min(1).max(160),
       description: z.string().max(4000),
@@ -539,6 +547,10 @@ export function applyOperation(
   now = new Date().toISOString(),
 ): Project {
   const operation = operationSchema.parse(input) as Operation;
+  if (actor.role === "viewer")
+    throw new ProjectError("forbidden", "你在此项目中为只读成员，无法提交修改");
+  if (operation.kind === "message-delete" && actor.role !== "owner")
+    throw new ProjectError("forbidden", "只有项目所有者可以删除讨论");
   if (
     ["board", "table-add", "table-replace", "table-remove", "project"].includes(
       operation.kind,
@@ -728,6 +740,13 @@ export function applyOperation(
           }
         : item,
     );
+  } else if (operation.kind === "message-delete") {
+    const message = project.messages.find((item) => item.id === operation.messageId);
+    if (!message) throw new ProjectError("invalid", "消息已被删除");
+    checkVersion(message.revisionId, operation.baseRevision, "这条讨论");
+    checkVersion(message.version, operation.baseVersion, "这条讨论");
+    // Replies remain readable; their missing parent is shown as deleted.
+    next.messages = project.messages.filter((item) => item.id !== message.id);
   } else if (operation.kind === "project") {
     checkVersion(project.revisionId, operation.baseRevision, "项目");
     checkVersion(project.version, operation.baseVersion, "项目");

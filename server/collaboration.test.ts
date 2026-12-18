@@ -73,6 +73,58 @@ async function setup() {
 }
 
 describe("shared project permissions and concurrency", () => {
+  it("enforces owner-managed read-only access and keeps rejected offline edits recoverable", async () => {
+    const { app, project, owner, member, target, send, store } = await setup();
+    const permission = (token: string, memberId: string, role: string) => app.inject({
+      method: "POST", url: `/api/projects/${project.id}/members/${memberId}/permission`,
+      headers: { authorization: `Bearer ${token}` }, payload: { role },
+    });
+    expect((await permission(member.token, member.member.id, "viewer")).statusCode).toBe(403);
+    expect((await permission(owner.token, owner.member.id, "viewer")).statusCode).toBe(400);
+    expect((await permission(owner.token, member.member.id, "owner")).statusCode).toBe(400);
+    const pending = annotationOperation(project, target, [project.board.labels[0].id]);
+    const local = applyLocalOperations({ ...newLocalProject(project), base: project, connection: {
+      url: "http://127.0.0.1:4317", token: member.token, member: member.member, cursor: 0,
+    } }, [pending], "成员甲");
+    expect((await permission(owner.token, member.member.id, "viewer")).statusCode).toBe(200);
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const response = await app.inject({ method: (init?.method ?? "GET") as "GET" | "POST", url: url.pathname + url.search,
+        headers: init?.headers as Record<string, string>, payload: init?.body as string | undefined });
+      return new Response(response.body, { status: response.statusCode });
+    };
+    const merged = mergeSynchronization(local, await synchronize(local, fetcher), "成员甲");
+    expect(merged.connection?.member.role).toBe("viewer");
+    expect(merged.pending).toEqual([pending]);
+    expect(merged.conflicts[0].message).toContain("只读");
+    expect(merged.project.annotations).toEqual({});
+    expect(store.read(project.id).annotations).toEqual({});
+    expect(() => applyLocalOperations(merged, [pending], "成员甲")).toThrow("只读");
+    const message: Operation = { kind: "message", id: newId("op"), baseVersion: 0, baseRevision: "", createdAt: new Date().toISOString(),
+      message: { id: newId("message"), body: "forbidden", references: [] } };
+    expect((await send(member.token, [message]))[0].status).toBe("forbidden");
+    expect((await permission(owner.token, member.member.id, "member")).statusCode).toBe(200);
+    expect((await send(member.token, [pending]))[0].status).toBe("accepted");
+  });
+  it("only lets the owner delete discussions, checks revisions and retains replies", async () => {
+    const { app, project, owner, member, send, store } = await setup();
+    const message: Operation = { kind: "message", id: newId("op"), baseVersion: 0, baseRevision: "", createdAt: new Date().toISOString(),
+      message: { id: newId("message"), body: "需要核对", references: [contentReference(project.tables[0], "cell", [0], [1])] } };
+    await send(member.token, [message]);
+    const original = store.read(project.id).messages[0];
+    const reply: Operation = { ...message, id: newId("op"), message: { id: newId("message"), body: "我来核对", references: [], replyTo: original.id } };
+    await send(member.token, [reply]);
+    const remove: Operation = { kind: "message-delete", id: newId("op"), messageId: original.id, baseVersion: original.version, baseRevision: original.revisionId, createdAt: new Date().toISOString() };
+    expect((await send(member.token, [remove]))[0].status).toBe("forbidden");
+    expect((await send(owner.token, [{ ...remove, id: newId("op"), baseRevision: "stale" }]))[0].status).toBe("conflict");
+    expect((await send(owner.token, [remove]))[0].status).toBe("accepted");
+    expect((await send(owner.token, [remove]))[0].status).toBe("accepted");
+    const snapshot = (await app.inject({ method: "GET", url: `/api/projects/${project.id}`, headers: { authorization: `Bearer ${member.token}` } })).json();
+    expect(snapshot.project.messages).toHaveLength(1);
+    expect(snapshot.project.messages[0].replyTo).toBe(original.id);
+    expect(snapshot.project.messages[0].body).toBe("我来核对");
+    expect(store.changes(project.id, 0).at(-1)?.operation.kind).toBe("message-delete");
+  });
   it("shares multiple tables and protects the creator's board and invitations", async () => {
     const { app, project, member, send } = await setup();
     expect(member.project.tables).toHaveLength(2);

@@ -173,6 +173,7 @@ interface OperationResult {
 }
 export interface SyncResult {
   base: Project;
+  member?: Actor;
   cursor: number;
   acceptedIds: string[];
   failed: Array<{ id: string; message: string }>;
@@ -208,6 +209,7 @@ export async function synchronize(
     }
   }
   let base = local.base;
+  let member = connection.member;
   let cursor = connection.cursor;
   let more = true;
   while (more) {
@@ -215,6 +217,7 @@ export async function synchronize(
       changes: Change[];
       cursor: number;
       more: boolean;
+      member: Actor;
     }>(
       connection.url,
       `${path}/changes?after=${cursor}`,
@@ -223,6 +226,7 @@ export async function synchronize(
       "GET",
       fetcher,
     );
+    member = result.member ?? member;
     for (const change of result.changes) {
       if (change.cursor <= cursor) continue;
       base = applyOperation(base, change.operation, change.actor, change.time);
@@ -234,7 +238,7 @@ export async function synchronize(
     if (more && !result.changes.length)
       throw new Error("同步游标未推进，请重新连接项目");
   }
-  return { base, cursor, acceptedIds: [...accepted], failed };
+  return { base, member, cursor, acceptedIds: [...accepted], failed };
 }
 
 export function mergeSynchronization(
@@ -254,7 +258,7 @@ export function mergeSynchronization(
   ]);
   let project = result.base;
   const conflicts = [];
-  const actor = projectActor(current, name);
+  const actor = result.member ?? projectActor(current, name);
   for (const operation of pending) {
     try {
       if (errors.has(operation.id)) throw new Error(errors.get(operation.id));
@@ -270,7 +274,7 @@ export function mergeSynchronization(
     ...current,
     project,
     base: result.base,
-    connection: { ...current.connection!, cursor: result.cursor },
+    connection: { ...current.connection!, member: actor, cursor: result.cursor },
     pending,
     conflicts,
   };
@@ -283,7 +287,7 @@ export function operationGroup(operation: Operation) {
     return `table:${operation.table.id}`;
   if (operation.kind === "table-remove") return `table:${operation.tableId}`;
   if (operation.kind === "message") return `message:${operation.message.id}`;
-  if (operation.kind === "message-edit")
+  if (operation.kind === "message-edit" || operation.kind === "message-delete")
     return `message:${operation.messageId}`;
   return operation.kind;
 }
@@ -364,7 +368,7 @@ export function resolveConflict(
       baseVersion: table.version,
       baseRevision: table.revisionId,
     };
-  } else if (candidate.kind === "message-edit") {
+  } else if (candidate.kind === "message-edit" || candidate.kind === "message-delete") {
     const message = project.messages.find(
       (message) => message.id === candidate.messageId,
     );

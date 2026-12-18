@@ -16,6 +16,8 @@ import {
   editorOperations,
   editorSnapshot,
   migrateArchive,
+  sameEditorContent,
+  sameEditorSnapshot,
 } from "./domain/editor";
 import {
   projectDatabase,
@@ -181,6 +183,36 @@ describe("project storage and exchange", () => {
     expect(parseDelimited('text\n""\n', ",").rows).toEqual([[""]]);
     expect(parseDelimited('text\n""', ",").rows).toEqual([[""]]);
     expect(parseDelimited("text\n\n", ",").rows).toEqual([[""]]);
+  });
+});
+
+describe("editor acknowledgements", () => {
+  it("distinguishes timestamp acknowledgements from content changes", () => {
+    const project = fixture();
+    const table = project.tables[0];
+    const snapshot = editorSnapshot(project, table);
+    snapshot.annotations.rows["row-0"] = ["标注"];
+    snapshot.annotations.timestamps.rows["row-0"] = { 标注: "2026-12-18T00:00:00.000Z" };
+    const acknowledged = structuredClone(snapshot);
+    acknowledged.annotations.timestamps.rows["row-0"].标注 = "2026-12-18T00:00:00.010Z";
+    expect(sameEditorSnapshot(snapshot, structuredClone(snapshot))).toBe(true);
+    expect(sameEditorSnapshot(snapshot, acknowledged)).toBe(false);
+    expect(sameEditorContent(snapshot, acknowledged)).toBe(true);
+    acknowledged.data.rows[0][1] = "changed remotely";
+    expect(sameEditorContent(snapshot, acknowledged)).toBe(false);
+  });
+  it("detects changes in immutable table data without emitting unchanged replacements", () => {
+    const project = fixture();
+    const table = project.tables[0];
+    const snapshot = structuredClone(editorSnapshot(project, table));
+    expect(editorOperations(project, table.id, snapshot, actor)).toEqual([]);
+    snapshot.data.rows[1][1] = "edited";
+    const operations = editorOperations(project, table.id, snapshot, actor);
+    expect(operations).toHaveLength(1);
+    expect(operations[0].kind).toBe("table-replace");
+    const changed = applyOperation(project, operations[0], actor);
+    expect(changed.tables[0].rows[1].values[1]).toBe("edited");
+    expect(table.rows[1].values[1]).toBe("=2+2");
   });
 });
 
