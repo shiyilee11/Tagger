@@ -57,7 +57,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 `npm run test:e2e` 自动构建，并启动独立的内存共享服务。测试使用 Chromium 两个隔离上下文，不需要公共服务或真实用户数据。
 
-2026-12-18：构建通过；30 项单元/服务测试、10 项端到端场景通过。此前的 3 项 Rust 测试通过，本次未改动 Rust 代码。
+2026-12-18：构建通过；30 项单元/服务测试、10 项端到端场景通过。补充桌面快捷构建入口后，3 项 Rust 测试再次通过，macOS ARM64 的 `.app` 和 `.dmg` 已实际构建；GitHub Actions 工作流通过 actionlint 检查。
 
 已覆盖：
 
@@ -83,6 +83,6 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - 单表导入限制 64 MB、单项目最多 50 张表、每表最多 20 万行和 1000 列；共享 HTTP 快照也限制 64 MB。边界用于控制首版负载，并不表示所有上限同时达到时仍然流畅。
 - 本地布局与筛选属于个人视图；正式规范、数据、标注和讨论共享。
 - 行复核是项目操作，当前不接入表格的本地 Ctrl+Z 历史；可手动调整标签与复核状态。远端更新到达会清空表格旧历史，避免一次撤销覆盖他人的新结果。
-- 桌面 Rust 回归通过；没有在 Windows/Linux 上打包，也没有进行 Tauri 原生窗口的端到端操作。
+- 桌面 Rust 回归和 macOS ARM64 打包通过；没有在本机运行 Windows/Linux 安装包，也没有进行 Tauri 原生窗口的端到端操作。跨系统与网页构建可使用仓库的手动 GitHub Actions 工作流，参见 [构建指南](./BUILDING.md)。
 
 部署、身份恢复和离线交接细节见 [COLLABORATION.md](./COLLABORATION.md)。

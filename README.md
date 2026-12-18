@@ -59,10 +59,25 @@ npm run server
 
 ## 桌面与构建
 
+网页版和桌面版使用同一套界面与项目功能，按需选择：
+
 ```bash
-npm run tauri dev       # 桌面开发，需要 Rust 与 Tauri 系统依赖
-npm run tauri build     # 生成桌面安装包
+npm ci
+npm run desktop:dev     # 启动桌面开发窗口
+npm run desktop:build   # 构建当前系统的桌面安装包
+```
+
+桌面构建需要 Rust 和对应系统的开发依赖。安装包位于 `src-tauri/target/release/bundle/`；macOS 会生成 `.app` 和 `.dmg`。仅快速编译可运行程序时，使用 `npm run desktop:build:quick`，生成调试版并跳过安装包制作。
+
+不想配置本地构建环境，可在 GitHub 的 **Actions → Build desktop and web → Run workflow** 手动构建，完成后从 Artifacts 下载对应系统的安装包或 `Tagger-web`。Fork 仓库后也可使用。详细依赖、产物位置和使用方法见 [构建指南](./docs/BUILDING.md)。
+
+网页版继续独立使用，无需 Rust：
+
+```bash
+npm run dev             # 网页开发
+npm run build:web       # 只构建静态网页，输出 dist/
 npm run build           # 构建前端与共享服务
+npm run server          # 同时提供网页与协作 API
 npm run preview         # 本机预览前端构建产物
 ```
 

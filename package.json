@@ -5,13 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && npm run build:server",
+    "build": "npm run build:web && npm run build:server",
+    "build:web": "tsc && vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "server:dev": "tsx server/main.ts",
     "server": "node dist-server/server/main.js",
     "preview": "vite preview",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build",
+    "desktop:build:quick": "tauri build --debug --no-bundle",
     "tauri": "tauri"
   },
   "engines": {

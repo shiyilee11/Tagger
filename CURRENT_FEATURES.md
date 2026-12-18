@@ -53,6 +53,8 @@
 
 ## 当前边界
 
-共享服务是单进程 SQLite 版本，未做大团队压力测试。无组织账号或 PWA 离线页面缓存。桌面 GUI 与跨系统打包尚未验收。
+提供 `desktop:dev`、`desktop:build`、`desktop:build:quick` 快捷命令，分别用于桌面开发、安装包构建和免打包编译；`build:web` 单独构建网页版。GitHub Actions 提供手动构建 macOS、Windows、Linux 与网页版产物的入口，详见 [构建指南](./docs/BUILDING.md)。
+
+共享服务是单进程 SQLite 版本，未做大团队压力测试。无组织账号或 PWA 离线页面缓存。macOS 本地安装包构建通过；桌面原生窗口交互尚未进行端到端验收。
 
 详细限制、测试和部署方法见 [实施记录](./docs/IMPLEMENTATION.md) 与 [协作说明](./docs/COLLABORATION.md)。
