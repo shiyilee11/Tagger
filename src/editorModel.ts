@@ -278,7 +278,7 @@ export function cloneFilters(source: WorkspaceFilters | null | undefined) {
 export function serializeDelimited(data: ParsedData, delimiter: string) {
   const escape = (value: string) => {
     const text = String(value ?? "");
-    return /["\n\r\t,;]/.test(text) || text.includes(delimiter)
+    return text === "" || /["\n\r\t,;]/.test(text) || text.includes(delimiter)
       ? `"${text.replace(/"/g, '""')}"`
       : text;
   };

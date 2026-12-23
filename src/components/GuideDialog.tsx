@@ -16,6 +16,14 @@ const shortcuts = [
   ["立即保存", "⌘ / Ctrl + S"],
   ["聚焦标签列表", "T；再按 Tab 选择标签，Enter / 空格切换"],
 ];
+const exportChoices = [
+  ["备份或换设备", "项目 ZIP", "保存全部表格、标注、时间戳、指引、讨论和布局。导入后创建独立副本。"],
+  ["交付一张表", "表格 ZIP", "保存所选范围的数据、标注、时间戳和行号映射，不含项目讨论。"],
+  ["Excel / 表格处理", "CSV / TSV", "仅保存原始数据，不含标签和时间戳。"],
+  ["保存或导回标注", "标注 JSON", "标注 JSON 始终保存整表的标注、时间戳、标签定义和布局。导回时需保持原表行顺序。"],
+  ["外部脚本 / 模型", "JSONL", "每行包含数据、标注和来源，不含项目讨论。"],
+  ["离线交回修改", "离线结果", "仅导入的项目副本可用，将修改过的标注和复核状态交回原项目。"],
+];
 const guides = [
   {
     name: "快速开始",
@@ -38,7 +46,7 @@ const guides = [
   {
     name: "标注与复核",
     steps: [
-      ["选择范围", "行号选整行，表头选整列，点击或拖动选择单元格。筛选或隐藏列后，只操作可见内容。「更多标注操作」中可选择「标注整表」。"],
+      ["选择范围", "行号选整行，表头选整列；Shift + 点击扩展范围，⌘ / Ctrl + 点击增减行或列。单元格可点击或拖选，筛选或隐藏列后只操作可见内容。「更多标注操作」可选择「标注整表」。"],
       ["添加与移除", "点击标签添加，再点一次移除。✓ 表示选区全部已有标签，− 表示部分已有，点击可补齐。快捷键添加，Shift + 快捷键移除。"],
       ["连续复核", "选中一行或行内单元格，点击「完成并下一条」，或按 ⌘ / Ctrl + Enter。保留筛选并跳过已完成行；「下一条」只跳转，不修改状态。"],
       ["处理不确定内容", "在「更多标注操作」中选择「标记待确认」，再引用内容到讨论，说明需要核对的问题。"],
@@ -59,8 +67,10 @@ const guides = [
     name: "导入与导出",
     steps: [
       ["备份整个项目", "右上角「导出项目」保存全部表格、标注和时间戳、标签定义、指引、讨论及布局。导入项目 ZIP 会创建独立副本。"],
-      ["导出单张表", "点击左侧表格的「··· → 导出此表」。表格 ZIP 包含数据及配套标注，可选整表、筛选结果或当前选区。其他表需先打开，才能使用其筛选和选区。"],
-      ["选择文件内容", "标注 JSON 保存此整表的标签、时间戳和布局；CSV / TSV 仅含原始表格；JSONL 包含数据、标注和来源。单表导出不含项目讨论。"],
+      ["导出单张表", "点击左侧表格的「··· → 导出此表」，选择导出内容和范围。表格 ZIP 同时保存数据与标注；其他表需先打开，才能使用其筛选和选区。"],
+      ["选择文件内容", ""],
+      ["核对后下载", "确认行列数量、预览和底部文件名后点击「下载」。预览最多显示前 3 行、前 6 列，左侧为原表行号。空范围需先调整筛选；桌面版取消保存后可继续修改导出选项。"],
+      ["表格软件中的公式", "在 CSV / TSV 或表格 ZIP 中勾选「公式按文本导出」，以 =、+、-、@ 开头的数据单元格会加单引号，预览同步显示。需要保留数值或公式原文时取消勾选。"],
       ["离线交接", "导入项目 ZIP 后完成标注，通过「导出项目 → 离线结果」交回。在原项目中用「导入备份 / 标注结果」合并，同一处被修改时会提示冲突。"],
       ["恢复共享身份", "在「共享与成员」备份管理或成员连接，换设备后导入。项目 ZIP 不含身份凭证；邀请他人应分享邀请链接。"],
       ["删除项目或表格", "项目卡片的 × 删除本地项目，共享项目仅删除本机副本；表格「··· → 删除表格」会移除此表及标注。两种删除都需要确认。"],
@@ -82,15 +92,17 @@ export function GuideDialog({
 }: {
   initialPage?: string;
   onClose: () => void;
-  onDemo: () => void;
+  onDemo?: () => void;
 }) {
   const [page, setPage] = useState(Math.max(0, guides.findIndex(guide => guide.name === initialPage)));
   const [query, setQuery] = useState("");
   const search = query.trim().toLowerCase();
+  const terms = search.split(/\s+/);
   const results = search ? [
-    ...guides.flatMap(guide => guide.steps.map(([title, body]) => ({ topic: guide.name, title, body }))),
+    ...guides.flatMap(guide => guide.steps.filter(([, body]) => body).map(([title, body]) => ({ topic: guide.name, title, body }))),
+    ...exportChoices.map(([purpose, format, body]) => ({ topic: "导入与导出", title: `${purpose} · ${format}`, body })),
     ...shortcuts.map(([title, body]) => ({ topic: "快捷键", title, body })),
-  ].filter(item => `${item.topic} ${item.title} ${item.body}`.toLowerCase().includes(search)) : [];
+  ].filter(item => terms.every(term => `${item.topic} ${item.title} ${item.body}`.toLowerCase().includes(term))) : [];
   return (
     <Modal title="指南" onClose={onClose} wide>
       <input
@@ -133,15 +145,25 @@ export function GuideDialog({
             {guides[page].steps.map(([title, body], index) => (
               <section key={title}>
                 <span>{String(index + 1).padStart(2, "0")}</span>
-                <div><h3>{title}</h3><p>{body}</p></div>
+                <div>
+                  <h3>{title}</h3>
+                  {title === "选择文件内容" ? (
+                    <table className="guide-formats" aria-label="导出格式选择">
+                      <thead><tr><th scope="col">用途</th><th scope="col">格式</th><th scope="col">包含内容</th></tr></thead>
+                      <tbody>{exportChoices.map(([purpose, format, detail]) => <tr key={format}>
+                        <td>{purpose}</td><th scope="row">{format}</th><td>{detail}</td>
+                      </tr>)}</tbody>
+                    </table>
+                  ) : <p>{body}</p>}
+                </div>
               </section>
             ))}
           </div>
         </>
       )}
-      <div className="dialog-actions">
+      {onDemo && <div className="dialog-actions">
         <button className="p-button" onClick={onDemo}>示范项目</button>
-      </div>
+      </div>}
     </Modal>
   );
 }

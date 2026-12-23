@@ -11,11 +11,18 @@ import {
   parseTagExportContent,
   readStoredZipBytes,
   serializeTagsExport,
+  serializeDelimited,
 } from "./editorModel";
 import { visibleSelection, moveVisible } from "./selection";
 import { unzipFiles, zipFiles } from "./zip";
 
 describe("CSV import integrity", () => {
+  it.each([",", "\t"])("round-trips single-column empty records with delimiter %j", delimiter => {
+    for (const rows of [[[""]], [["text"], [""], [""]], [[""], ["line\n\"quoted\""], [""]]]) {
+      const data = { headers: ["内容"], rows, rowCount: rows.length, columnCount: 1 };
+      expect(parseDelimited(serializeDelimited(data, delimiter), delimiter)).toEqual(data);
+    }
+  });
   it("preserves quoted newlines, escaped quotes, BOM and trailing empty fields", () => {
     const parsed = parseDelimited(
       '\uFEFFid,text,extra\r\n1,"line one\n""quoted""",\r\n',

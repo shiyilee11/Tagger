@@ -10,7 +10,7 @@ import {
   applyOperation,
   targetKey,
 } from "../domain/project";
-import type { Actor, DataTable, Project, Operation } from "../domain/project";
+import type { Actor, Annotation, DataTable, Project, Operation } from "../domain/project";
 import {
   cloneFilters,
   cloneLayout,
@@ -36,11 +36,11 @@ export async function download(
       defaultPath: name,
       filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
     });
-    if (!path) return;
+    if (!path) return false;
     const bytes =
       typeof content === "string" ? new TextEncoder().encode(content) : content;
     await invoke("write_export_file", { path, content: Array.from(bytes) });
-    return;
+    return true;
   }
   const blob = new Blob(
     [typeof content === "string" ? content : new Uint8Array(content)],
@@ -52,6 +52,7 @@ export async function download(
   anchor.download = name;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
 }
 export function safeName(value: string) {
   return (
@@ -146,6 +147,10 @@ export function readProjectBundle(
   return { ...newLocalProject(project, views), aiBatches, forkSource: source };
 }
 
+export function exportCellValue(value: string, spreadsheetSafe: boolean) {
+  return spreadsheetSafe && /^\s*[=+@-]/.test(value) ? `'${value}` : value;
+}
+
 // Rebase row/column coordinates when exporting a visible or selected subset.
 export function scopedTable(
   project: Project,
@@ -209,12 +214,10 @@ export function scopedTable(
           source.layout.cellFontSizes[`${oldRow}:${oldColumn}`];
     }
   });
-  const safe = (value: string) =>
-    spreadsheetSafe && /^[\s]*[=+@-]/.test(value) ? `'${value}` : value;
   const data = {
     headers: columns.map((index) => table.columns[index].name),
     rows: rows.map((index) =>
-      columns.map((column) => safe(table.rows[index].values[column])),
+      columns.map((column) => exportCellValue(table.rows[index].values[column], spreadsheetSafe)),
     ),
     rowCount: rows.length,
     columnCount: columns.length,
@@ -282,20 +285,22 @@ export function annotatedJsonl(
   const labels = new Map(
     project.board.labels.map((label) => [label.id, label.name]),
   );
+  const columnIds = new Set(columns.map(index => table.columns[index].id));
+  const annotationsByRow = new Map(
+    rows.map(index => [table.rows[index].id, [] as Annotation[]]),
+  );
+  // Visit each annotation once, retaining its order in every exported row.
+  for (const annotation of Object.values(project.annotations)) {
+    const target = annotation.target;
+    if (target.tableId !== table.id || (target.columnId && !columnIds.has(target.columnId))) continue;
+    if (target.recordId) annotationsByRow.get(target.recordId)?.push(annotation);
+    else for (const annotations of annotationsByRow.values()) annotations.push(annotation);
+  }
   return (
     rows
       .map((index) => {
         const row = table.rows[index];
-        const annotations = Object.values(project.annotations).filter(
-          (annotation) =>
-            annotation.target.tableId === table.id &&
-            (!annotation.target.recordId ||
-              annotation.target.recordId === row.id) &&
-            (!annotation.target.columnId ||
-              columns.some(
-                (i) => table.columns[i].id === annotation.target.columnId,
-              )),
-        );
+        const annotations = annotationsByRow.get(row.id)!;
         return JSON.stringify({
           projectId: project.id,
           tableId: table.id,

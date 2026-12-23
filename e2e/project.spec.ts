@@ -4,6 +4,7 @@ import { createProject, createTable, blankLabel } from "../src/domain/project";
 import { newLocalProject } from "../src/services/projectStore";
 import { projectBundle } from "../src/services/exchange";
 import { unzipFiles } from "../src/zip";
+import { parseDelimited } from "../src/csvParser";
 const row = (page: Page, index: number) =>
   page.locator(`tr[data-row-index="${index}"]`);
 async function openFixture(page: Page) {
@@ -615,7 +616,7 @@ test("compact controls, searchable guidance and label search remain accessible",
   const guide = page.getByRole("dialog", { name: "指南", exact: true });
   await expect(guide.getByRole("button", { name: "标注与复核", exact: true })).toHaveAttribute("aria-current", "page");
   await guide.getByLabel("搜索指南").fill("时间戳");
-  await expect(guide.locator(".guide-results")).toContainText("标注 JSON 保存此整表的标签");
+  await expect(guide.locator(".guide-results")).toContainText("标注 JSON 始终保存整表的标注");
   await guide.getByLabel("搜索指南").fill("没有这项功能");
   await expect(guide.getByText("没有找到相关操作")).toBeVisible();
   await guide.getByRole("button", { name: "快捷键与保存", exact: true }).click();
@@ -773,4 +774,155 @@ test("label groups, keyboard capture and distinct project/table exports", async 
   await page.getByRole("button", { name: "返回项目首页", exact: true }).click();
   await page.locator(".project-card-open").first().click();
   await expect(page.locator(".project-instructions p")).toBeVisible();
+});
+
+test("export preview follows the scope, labels stay whole-table, and empty exports are blocked", async ({ page }) => {
+  await page.goto("/");
+  await openFixture(page);
+  await row(page, 1).locator(".row-index").click();
+  await exportTable(page);
+  const dialog = page.getByRole("dialog", { name: "导出表格", exact: true });
+  await page.getByLabel("导出范围").selectOption("selected");
+  await expect(dialog.locator(".p-export-preview")).toContainText("1 行 · 3 列");
+  await expect(dialog.locator("tbody th")).toHaveText("2");
+  await expect(dialog.locator("tbody td").first()).toHaveText("002");
+  await page.getByLabel("导出内容").selectOption("tags");
+  await expect(page.getByLabel("导出范围")).toBeDisabled();
+  await expect(page.getByLabel("导出范围")).toHaveValue("all");
+  await expect(dialog.locator(".p-export-preview")).toContainText("5 行 · 3 列");
+  await expect(dialog.locator(".export-filename")).toHaveText("用户反馈.tags.json");
+  await page.getByLabel("导出内容").selectOption("data");
+  await expect(page.getByLabel("导出范围")).toHaveValue("selected");
+  await expect(dialog.locator(".export-filename")).toHaveText("用户反馈.csv");
+  const downloaded = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "下载", exact: true }).click();
+  const file = await downloaded;
+  expect(file.suggestedFilename()).toBe("用户反馈.csv");
+  const csv = await readFile((await file.path())!, "utf8");
+  expect(csv).toContain("002");
+  expect(csv).not.toContain("001");
+  await page.getByLabel("全局筛选").fill("不存在的内容");
+  await expect(page.locator(".no-results")).toBeVisible();
+  await exportTable(page);
+  await page.getByLabel("导出范围").selectOption("visible");
+  await expect(dialog.getByRole("button", { name: "下载", exact: true })).toBeDisabled();
+  await expect(dialog.locator(".export-empty")).toContainText("调整筛选");
+  await page.getByLabel("导出范围").selectOption("all");
+  await expect(dialog.getByRole("button", { name: "下载", exact: true })).toBeEnabled();
+});
+
+test("native export prevents duplicate saves and retains options after cancellation or failure", async ({ page }) => {
+  await page.goto("/");
+  await openFixture(page);
+  await exportTable(page);
+  await page.getByLabel("导出内容").selectOption("data");
+  await page.getByLabel("公式按文本导出").check();
+  const calls: { command: string; args: Record<string, any> }[] = [];
+  let finishSave: (path: string | null) => void;
+  let failWrite = true;
+  await page.exposeFunction("nativeExportCommand", (command: string, args: Record<string, any>) => {
+    calls.push({ command, args });
+    if (command === "plugin:dialog|save") return new Promise<string | null>(resolve => { finishSave = resolve; });
+    if (command === "write_export_file" && failWrite) throw new Error("磁盘空间不足");
+    return null;
+  });
+  await page.evaluate(() => {
+    Object.assign(window, { __TAURI_INTERNALS__: { invoke: (window as any).nativeExportCommand } });
+  });
+  // Submit twice in the same turn, before the disabled button can render.
+  await page.locator(".export-dialog").evaluate((form: HTMLFormElement) => { form.requestSubmit(); form.requestSubmit(); });
+  await expect.poll(() => calls.length).toBe(1);
+  await expect(page.getByRole("button", { name: "准备中…", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "关闭", exact: true })).toBeDisabled();
+  finishSave!(null);
+  await expect(page.getByRole("button", { name: "下载", exact: true })).toBeEnabled();
+  await expect(page.getByLabel("导出内容")).toHaveValue("data");
+  await expect(page.getByLabel("公式按文本导出")).toBeChecked();
+  expect(calls).toHaveLength(1);
+  await page.getByRole("button", { name: "下载", exact: true }).click();
+  await expect.poll(() => calls.length).toBe(2);
+  finishSave!("/tmp/export.csv");
+  await expect(page.getByRole("alert")).toContainText("磁盘空间不足");
+  await expect(page.getByRole("button", { name: "下载", exact: true })).toBeEnabled();
+  failWrite = false;
+  await page.getByRole("button", { name: "下载", exact: true }).click();
+  await expect.poll(() => calls.length).toBe(4);
+  finishSave!("/tmp/export.csv");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(calls[3].args.options.defaultPath).toBe("用户反馈.csv");
+  expect(new TextDecoder().decode(new Uint8Array(calls[4].args.content))).toContain("新的导出功能很方便");
+});
+
+test("backward Shift selection and visible counts agree with exported rows and columns", async ({ page }) => {
+  await page.goto("/");
+  await openFixture(page);
+  await row(page, 4).locator(".row-index").click();
+  await row(page, 1).locator(".row-index").click({ modifiers: ["Shift"] });
+  await expect(page.locator("tr.row-selected")).toHaveCount(4);
+  await page.getByLabel("全局筛选").fill("访谈");
+  await expect(page.locator(".scope-box")).toContainText("2 行");
+  await exportTable(page);
+  await page.getByLabel("导出范围").selectOption("selected");
+  await expect(page.locator(".export-preview-heading")).toContainText("2 行 · 3 列");
+  await expect(page.locator(".export-preview-table tbody th")).toHaveText(["3", "5"]);
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.locator('th[data-column-index="2"]').getByText("渠道", { exact: true }).click();
+  await page.locator('th[data-column-index="0"]').getByText("编号", { exact: true }).click({ modifiers: ["Shift"] });
+  await expect(page.locator("th.column-selected")).toHaveCount(3);
+  await page.getByRole("button", { name: "列", exact: true }).click();
+  await page.locator(".column-visibility-menu").getByLabel("渠道", { exact: true }).uncheck();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".scope-box")).toContainText("2 列");
+  await exportTable(page);
+  await page.getByLabel("导出范围").selectOption("selected");
+  await page.getByLabel("导出内容").selectOption("data");
+  await expect(page.locator(".export-preview-heading")).toContainText("3 行 · 2 列");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "下载", exact: true }).click();
+  const parsed = parseDelimited(await readFile((await (await download).path())!, "utf8"), ",");
+  expect(parsed.headers).toEqual(["编号", "反馈原文"]);
+  expect(parsed.rows.map(values => values[0])).toEqual(["001", "003", "005"]);
+});
+
+test("export help preserves choices and the preview matches formula text and empty rows", async ({ page }) => {
+  await page.goto("/");
+  await openFixture(page);
+  await page.getByTestId("table-import").setInputFiles({
+    name: "公式.tsv", mimeType: "text/tab-separated-values", buffer: Buffer.from('内容\n=2+2\n -10\n""\n'),
+  });
+  await expect(page.locator(".file-title")).toContainText("3 行");
+  await annotate(page, 2, "正向");
+  await exportTable(page);
+  const exported = page.getByRole("dialog", { name: "导出表格", exact: true });
+  await exported.getByLabel("导出范围").selectOption("visible");
+  await exported.getByLabel("导出内容").selectOption("data");
+  await exported.getByLabel("公式按文本导出").check();
+  await expect(exported.locator("tbody td").first()).toHaveText("'=2+2");
+  await exported.getByRole("button", { name: "导出指南", exact: true }).click();
+  const guide = page.getByRole("dialog", { name: "指南", exact: true });
+  await expect(guide.getByRole("table", { name: "导出格式选择" })).toContainText("离线结果");
+  await expect(guide.getByRole("button", { name: "示范项目", exact: true })).toHaveCount(0);
+  await guide.getByLabel("搜索指南").fill("CSV Excel");
+  await expect(guide.locator(".guide-results")).toContainText("仅保存原始数据");
+  await guide.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(guide).toHaveCount(0);
+  await expect(exported.getByRole("button", { name: "导出指南", exact: true })).toBeFocused();
+  await expect(exported.getByLabel("导出范围")).toHaveValue("visible");
+  await expect(exported.getByLabel("导出内容")).toHaveValue("data");
+  await expect(exported.getByLabel("公式按文本导出")).toBeChecked();
+  await exported.getByRole("button", { name: "导出指南", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(guide).toHaveCount(0);
+  await exported.getByLabel("导出内容").selectOption("jsonl");
+  await expect(exported.locator("tbody td").first()).toHaveText("=2+2");
+  await exported.getByLabel("导出内容").selectOption("bundle");
+  await expect(exported.locator("tbody td").first()).toHaveText("'=2+2");
+  const download = page.waitForEvent("download");
+  await exported.getByRole("button", { name: "下载", exact: true }).click();
+  const entries = unzipFiles(new Uint8Array(await readFile((await (await download).path())!)));
+  const data = parseDelimited(entries.find(entry => entry.name.endsWith(".tsv"))!.content, "\t");
+  const tags = JSON.parse(entries.find(entry => entry.name.endsWith(".tags.json"))!.content);
+  expect(data.rows).toEqual([["'=2+2"], ["' -10"], [""]]);
+  expect(tags.annotations.rows["row-2"]).toEqual(["正向"]);
+  expect(tags.annotations.timestamps.rows["row-2"].正向).toBeTruthy();
 });

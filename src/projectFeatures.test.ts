@@ -11,6 +11,7 @@ import {
   resolveReference,
   rowReference,
   targetKey,
+  type Target,
 } from "./domain/project";
 import {
   editorOperations,
@@ -150,6 +151,31 @@ describe("project storage and exchange", () => {
         actor,
       ),
     ).toEqual([]);
+  });
+  it("exports JSONL with scoped annotations in source order and intact metadata", () => {
+    let project = fixture();
+    const [table, other] = project.tables;
+    const targets: Target[] = [
+      { scope: "row", tableId: table.id, recordId: table.rows[2].id },
+      { scope: "dataset", tableId: table.id },
+      { scope: "row", tableId: other.id, recordId: other.rows[0].id },
+      { scope: "cell", tableId: table.id, recordId: table.rows[2].id, columnId: table.columns[2].id },
+      { scope: "column", tableId: table.id, columnId: table.columns[1].id },
+      { scope: "cell", tableId: table.id, recordId: table.rows[1].id, columnId: table.columns[1].id },
+      { scope: "column", tableId: table.id, columnId: table.columns[0].id },
+      { scope: "row", tableId: table.id, recordId: table.rows[0].id },
+    ];
+    for (const target of targets)
+      project = applyOperation(project, annotationOperation(project, target, [project.board.labels[0].id], "done"), actor);
+    const exported = annotatedJsonl(project, table, [2, 1], [1]).trim().split("\n").map(line => JSON.parse(line));
+    const expected = (indices: number[]) => indices.map(index => ({
+      ...project.annotations[targetKey(targets[index])], labels: ["保留"],
+    }));
+    expect(exported).toEqual([
+      { projectId: project.id, tableId: table.id, recordId: table.rows[2].id, data: { text: "C" }, annotations: expected([0, 1, 4]) },
+      { projectId: project.id, tableId: table.id, recordId: table.rows[1].id, data: { text: "=2+2" }, annotations: expected([1, 4, 5]) },
+    ]);
+    expect(annotatedJsonl(project, table, [], [1])).toBe("");
   });
   it("merges offline results against the original revisions and rejects stale conflicts atomically", () => {
     const project = fixture(),

@@ -2845,7 +2845,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     setSelectedColumns(new Set());
     setSelectedRows((previous) => {
       if (event.shiftKey && previous.size) {
-        const start = Math.min(...previous);
+        const start = Math.min(...previous, row);
         const end = Math.max(...previous, row);
         return new Set(
           visibleRowIndexes.filter(index => index >= start && index <= end),
@@ -2864,7 +2864,7 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
     setSelectedRows(new Set());
     setSelectedColumns((previous) => {
       if (event.shiftKey && previous.size) {
-        const start = Math.min(...previous);
+        const start = Math.min(...previous, column);
         const end = Math.max(...previous, column);
         return new Set(
           visibleColumnIndexes.filter(index => index >= start && index <= end),
@@ -4654,9 +4654,9 @@ function App({ projectEditor }: { projectEditor?: ProjectEditorBridge } = {}) {
                 {selectedRange
                   ? `${rangeSize} 个单元格`
                   : selectedRows.size
-                    ? `${selectedRows.size} 行`
+                    ? `${editorSelection.rows.length} 行`
                     : selectedColumns.size
-                      ? `${selectedColumns.size} 列`
+                      ? `${editorSelection.columns.length} 列`
                       : datasetSelected ? "整张表" : ""}
               </span>
             </div>
